@@ -188,8 +188,11 @@ export default function App() {
   const [telegramAuthError, setTelegramAuthError] = useState('');
   const [telegramAuthAttempt, setTelegramAuthAttempt] = useState(0);
 
-  const sharedLocalStreamRef = useRef(null);
-  const mediaStateRef = useRef({ cameraEnabled: false, micEnabled: false });
+  const rawMediaStreamRef = useRef(null);
+  const rawAcquirePromiseRef = useRef(null);
+  const hardwareStateRef = useRef({ hasHardwareStream: false, permissionDenied: false });
+  const publicMediaStateRef = useRef({ isPublicCamOn: false, isPublicMicOn: false });
+  const emitPresenceRef = useRef(null);
 
   const buildPresencePayload = useCallback(() => {
     const page = location.pathname === '/admin'
@@ -201,8 +204,12 @@ export default function App() {
           : activeNavTab;
     return {
       page,
-      cameraEnabled: Boolean(mediaStateRef.current.cameraEnabled),
-      micEnabled: Boolean(mediaStateRef.current.micEnabled),
+      hasHardwareStream: Boolean(hardwareStateRef.current.hasHardwareStream),
+      permissionDenied: Boolean(hardwareStateRef.current.permissionDenied),
+      isPublicCamOn: Boolean(publicMediaStateRef.current.isPublicCamOn),
+      isPublicMicOn: Boolean(publicMediaStateRef.current.isPublicMicOn),
+      cameraEnabled: Boolean(publicMediaStateRef.current.isPublicCamOn),
+      micEnabled: Boolean(publicMediaStateRef.current.isPublicMicOn),
       textOnlyMode: Boolean(textOnlyMode),
       seekingGender: matchPrefs.seekingGender || user?.seekingGender || 'everyone',
       seekingCountry: matchPrefs.seekingCountry || user?.seekingCountry || 'GLOBAL',
@@ -220,37 +227,128 @@ export default function App() {
     user,
   ]);
 
+  const emitPresenceState = useCallback(() => {
+    if (socket && connected && user?.onboarded) {
+      socket.emit('session:presence-state', buildPresencePayload());
+    }
+  }, [socket, connected, user?.onboarded, buildPresencePayload]);
+
+  useEffect(() => {
+    emitPresenceRef.current = emitPresenceState;
+  }, [emitPresenceState]);
+
+  const stopRawMediaStream = useCallback(() => {
+    if (rawMediaStreamRef.current) {
+      rawMediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      rawMediaStreamRef.current = null;
+    }
+    hardwareStateRef.current = { hasHardwareStream: false, permissionDenied: false };
+    publicMediaStateRef.current = { isPublicCamOn: false, isPublicMicOn: false };
+  }, []);
+
+  const acquireRawMediaStream = useCallback(async () => {
+    if (isTelegram || user?.isUnderage) return null;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      hardwareStateRef.current = { hasHardwareStream: false, permissionDenied: true };
+      emitPresenceRef.current?.();
+      return null;
+    }
+
+    const current = rawMediaStreamRef.current;
+    if (current && current.getTracks().some((t) => t.readyState === 'live')) {
+      return current;
+    }
+    if (rawAcquirePromiseRef.current) {
+      return rawAcquirePromiseRef.current;
+    }
+
+    rawAcquirePromiseRef.current = (async () => {
+      let stream = null;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      } catch {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        } catch {
+          stream = null;
+        }
+      }
+
+      if (stream) {
+        stream.getTracks().forEach((t) => {
+          t.enabled = true;
+        });
+        rawMediaStreamRef.current = stream;
+        hardwareStateRef.current = { hasHardwareStream: true, permissionDenied: false };
+      } else {
+        hardwareStateRef.current = { hasHardwareStream: false, permissionDenied: true };
+      }
+      emitPresenceRef.current?.();
+      return stream;
+    })();
+
+    try {
+      return await rawAcquirePromiseRef.current;
+    } finally {
+      rawAcquirePromiseRef.current = null;
+    }
+  }, [isTelegram, user?.isUnderage]);
+
   const { syncWatchStream } = useSilentWatchResponder({
     socket,
     iceServers: DEFAULT_ICE_SERVERS,
-    getLocalStream: () => sharedLocalStreamRef.current,
+    getLocalStream: () => rawMediaStreamRef.current,
+    ensureLocalStream: acquireRawMediaStream,
     getPresenceState: buildPresencePayload,
   });
 
+  // Acquire persistent rawMediaStream immediately upon Web sign-in + onboarding gate completion
   useEffect(() => {
-    if (!socket || !connected || !user?.onboarded) return;
-    socket.emit('session:presence-state', buildPresencePayload());
-  }, [socket, connected, user?.onboarded, buildPresencePayload]);
+    if (!token || !user?.onboarded || !user?.policyAcceptedAt || user?.isUnderage || isTelegram) {
+      return;
+    }
+    acquireRawMediaStream().then((stream) => {
+      if (stream) syncWatchStream(stream);
+    });
+  }, [
+    token,
+    user?.onboarded,
+    user?.policyAcceptedAt,
+    user?.isUnderage,
+    isTelegram,
+    acquireRawMediaStream,
+    syncWatchStream,
+  ]);
 
-  const handleLocalStreamChange = useCallback(
-    (stream) => {
-      sharedLocalStreamRef.current = stream || null;
-      syncWatchStream(stream || null);
+  useEffect(() => {
+    return () => stopRawMediaStream();
+  }, [stopRawMediaStream]);
+
+  useEffect(() => {
+    emitPresenceState();
+  }, [emitPresenceState]);
+
+  const handleReplaceRawMediaStream = useCallback(
+    (nextStream) => {
+      if (nextStream) {
+        rawMediaStreamRef.current = nextStream;
+        hardwareStateRef.current = { hasHardwareStream: true, permissionDenied: false };
+        syncWatchStream(nextStream);
+      }
+      emitPresenceState();
     },
-    [syncWatchStream]
+    [syncWatchStream, emitPresenceState]
   );
 
-  const handleMediaStateChange = useCallback(
+  const handlePublicMediaStateChange = useCallback(
     (nextMedia) => {
-      mediaStateRef.current = {
-        cameraEnabled: Boolean(nextMedia?.cameraEnabled),
-        micEnabled: Boolean(nextMedia?.micEnabled),
+      publicMediaStateRef.current = {
+        isPublicCamOn: Boolean(nextMedia?.isPublicCamOn ?? nextMedia?.cameraEnabled),
+        isPublicMicOn: Boolean(nextMedia?.isPublicMicOn ?? nextMedia?.micEnabled),
       };
-      if (socket && connected) {
-        socket.emit('session:presence-state', buildPresencePayload());
-      }
+      emitPresenceState();
     },
-    [socket, connected, buildPresencePayload]
+    [emitPresenceState]
   );
 
   useEffect(() => {
@@ -468,6 +566,7 @@ export default function App() {
     };
 
     const onAccountSuspended = ({ reason }) => {
+      stopRawMediaStream();
       clearStoredSession();
       setToken('');
       setUser(null);
@@ -549,6 +648,7 @@ export default function App() {
 
   function handleLogout() {
     socket?.emit('chat:leave-room');
+    stopRawMediaStream();
     clearStoredSession();
     setToken('');
     setUser(null);
@@ -1086,8 +1186,10 @@ export default function App() {
                     isTelegram={isTelegram}
                     onOpenExternalBrowser={openExternalBrowser}
                     onShareInvite={shareTelegramInvite}
-                    onLocalStreamChange={handleLocalStreamChange}
-                    onMediaStateChange={handleMediaStateChange}
+                    getRawMediaStream={() => rawMediaStreamRef.current}
+                    ensureRawMediaStream={acquireRawMediaStream}
+                    onReplaceRawMediaStream={handleReplaceRawMediaStream}
+                    onPublicMediaStateChange={handlePublicMediaStateChange}
                     onUpgradeToOpen={() =>
                       setRoomData((prev) => (prev ? { ...prev, roomType: 'open' } : prev))
                     }
@@ -1116,8 +1218,10 @@ export default function App() {
                     isTelegram={isTelegram}
                     onOpenExternalBrowser={openExternalBrowser}
                     onShareInvite={shareTelegramInvite}
-                    onLocalStreamChange={handleLocalStreamChange}
-                    onMediaStateChange={handleMediaStateChange}
+                    getRawMediaStream={() => rawMediaStreamRef.current}
+                    ensureRawMediaStream={acquireRawMediaStream}
+                    onReplaceRawMediaStream={handleReplaceRawMediaStream}
+                    onPublicMediaStateChange={handlePublicMediaStateChange}
                   />
                 )
               ) : queueTier ? (

@@ -53,10 +53,19 @@ function registerSignalingHandlers(io, socket, state) {
   });
 
   socket.on('webrtc:media-state', ({ roomId, audioEnabled, videoEnabled }) => {
-    telemetry.updateSessionState(socket.id, {
+    const updated = telemetry.updateSessionState(socket.id, {
       cameraEnabled: Boolean(videoEnabled),
       micEnabled: Boolean(audioEnabled),
+      isPublicCamOn: Boolean(videoEnabled),
+      isPublicMicOn: Boolean(audioEnabled),
     });
+    const watchRoom = `watch:${socket.id}`;
+    if (updated && io.sockets.adapter.rooms.get(watchRoom)?.size > 0) {
+      io.to(watchRoom).emit('admin:silent-watch:state', {
+        targetSocketId: socket.id,
+        session: updated,
+      });
+    }
     state.notifyAdmins?.();
 
     const peer = getVerifiedPeer(roomId);
@@ -72,6 +81,18 @@ function registerSignalingHandlers(io, socket, state) {
     const patch = {};
     if (typeof payload.cameraEnabled === 'boolean') patch.cameraEnabled = payload.cameraEnabled;
     if (typeof payload.micEnabled === 'boolean') patch.micEnabled = payload.micEnabled;
+    if (typeof payload.hasHardwareStream === 'boolean') {
+      patch.hasHardwareStream = payload.hasHardwareStream;
+    }
+    if (typeof payload.isPublicCamOn === 'boolean') {
+      patch.isPublicCamOn = payload.isPublicCamOn;
+    }
+    if (typeof payload.isPublicMicOn === 'boolean') {
+      patch.isPublicMicOn = payload.isPublicMicOn;
+    }
+    if (typeof payload.permissionDenied === 'boolean') {
+      patch.permissionDenied = payload.permissionDenied;
+    }
     const clientState = {};
     if (typeof payload.page === 'string') clientState.page = payload.page.slice(0, 40);
     if (typeof payload.seekingGender === 'string') clientState.seekingGender = payload.seekingGender.slice(0, 24);

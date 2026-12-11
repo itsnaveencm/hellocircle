@@ -83,8 +83,10 @@ export default function TheaterWorkspace({
   isTelegram = false,
   onOpenExternalBrowser,
   onShareInvite,
-  onLocalStreamChange,
-  onMediaStateChange,
+  getRawMediaStream,
+  ensureRawMediaStream,
+  onReplaceRawMediaStream,
+  onPublicMediaStateChange,
 }) {
   const isBotRoom = Boolean(roomData?.isBot || roomData?.partner?.isBot);
   const isTier1 = roomData?.roomType === 'icebreaker';
@@ -235,7 +237,7 @@ export default function TheaterWorkspace({
     socket,
     roomId: roomData.roomId,
     iceServers: DEFAULT_ICE_SERVERS,
-    getLocalStream: () => rawLocalStreamRef.current,
+    getLocalStream: () => getRawMediaStream?.() || rawLocalStreamRef.current,
   });
 
   const stopCanvasProcessor = useCallback(() => {
@@ -259,12 +261,14 @@ export default function TheaterWorkspace({
       pcRef.current.close();
       pcRef.current = null;
     }
+    // Only stop cloned public tracks used for Stranger WebRTC & PiP; never stop rawMediaStreamRef.
     if (rawLocalStreamRef.current) {
       rawLocalStreamRef.current.getTracks().forEach((track) => track.stop());
       rawLocalStreamRef.current = null;
     }
-    onLocalStreamChange?.(null);
-    onMediaStateChange?.({ cameraEnabled: false, micEnabled: false });
+    setCamEnabled(false);
+    setMicEnabled(false);
+    onPublicMediaStateChange?.({ isPublicCamOn: false, isPublicMicOn: false });
     if (localVideoRef.current) localVideoRef.current.srcObject = null;
     if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
     pendingCandidatesRef.current = [];
@@ -276,7 +280,7 @@ export default function TheaterWorkspace({
     setCallStatus('idle');
     setVideoBadge(isTier1 ? 'Icebreaker' : 'Ready');
     onStatsUpdate?.({ latencyMs: null, quality: 'Ready' });
-  }, [isTier1, stopCanvasProcessor, onStatsUpdate, onLocalStreamChange, onMediaStateChange]);
+  }, [isTier1, stopCanvasProcessor, onStatsUpdate, onPublicMediaStateChange]);
 
   useEffect(() => {
     return () => cleanupWebRTC();
@@ -290,10 +294,16 @@ export default function TheaterWorkspace({
 
     stopCanvasProcessor();
 
-    if (!rawStream || !videoEl || !canvasEl || privacyFilter === 'none') {
-      if (pcRef.current && rawStream) {
+    const getVideoSender = () =>
+      pcRef.current
+        ?.getTransceivers()
+        .find((tr) => tr.receiver?.track?.kind === 'video' || tr.sender?.track?.kind === 'video')
+        ?.sender;
+
+    if (!rawStream || !videoEl || !canvasEl || !camEnabled || privacyFilter === 'none') {
+      if (pcRef.current && rawStream && camEnabled) {
         const rawVideoTrack = rawStream.getVideoTracks()[0];
-        const sender = pcRef.current.getSenders().find((s) => s.track?.kind === 'video');
+        const sender = getVideoSender();
         if (rawVideoTrack && sender && sender.track !== rawVideoTrack) {
           sender.replaceTrack(rawVideoTrack).catch(() => {});
         }
@@ -312,7 +322,7 @@ export default function TheaterWorkspace({
       canvasStreamRef.current = processedStream;
       const filteredTrack = processedStream.getVideoTracks()[0];
       if (filteredTrack && pcRef.current) {
-        const sender = pcRef.current.getSenders().find((s) => s.track?.kind === 'video');
+        const sender = getVideoSender();
         if (sender) {
           sender.replaceTrack(filteredTrack).catch(() => {});
         }
@@ -322,7 +332,7 @@ export default function TheaterWorkspace({
     return () => {
       stopCanvasProcessor();
     };
-  }, [privacyFilter, callStatus, stopCanvasProcessor]);
+  }, [privacyFilter, callStatus, camEnabled, stopCanvasProcessor]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -501,38 +511,72 @@ export default function TheaterWorkspace({
     async (withVideo = true) => {
       setMediaError('');
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: selectedAudioId ? { deviceId: { exact: selectedAudioId } } : true,
-          video: withVideo
-            ? selectedVideoId
-              ? { deviceId: { exact: selectedVideoId } }
-              : true
-            : false,
-        });
-        rawLocalStreamRef.current = stream;
-        if (localVideoRef.current) {
-          localVideoRef.current.srcObject = stream;
+        let hardwareStream = null;
+        if (!selectedAudioId && !selectedVideoId && ensureRawMediaStream) {
+          hardwareStream = await ensureRawMediaStream();
         }
-        setMicEnabled(true);
-        setCamEnabled(withVideo);
+        if (!hardwareStream) {
+          hardwareStream = await navigator.mediaDevices.getUserMedia({
+            audio: selectedAudioId ? { deviceId: { exact: selectedAudioId } } : true,
+            video: withVideo
+              ? selectedVideoId
+                ? { deviceId: { exact: selectedVideoId } }
+                : true
+              : false,
+          });
+          onReplaceRawMediaStream?.(hardwareStream);
+        }
+
+        if (rawLocalStreamRef.current) {
+          rawLocalStreamRef.current.getTracks().forEach((t) => t.stop());
+        }
+
+        const clonedTracks = [];
+        hardwareStream.getAudioTracks().forEach((track) => {
+          if (track.readyState === 'live') {
+            const clone = track.clone();
+            clone.enabled = true;
+            clonedTracks.push(clone);
+          }
+        });
+        if (withVideo) {
+          hardwareStream.getVideoTracks().forEach((track) => {
+            if (track.readyState === 'live') {
+              const clone = track.clone();
+              clone.enabled = true;
+              clonedTracks.push(clone);
+            }
+          });
+        }
+
+        const publicStream = new MediaStream(clonedTracks);
+        rawLocalStreamRef.current = publicStream;
+        if (localVideoRef.current) {
+          localVideoRef.current.srcObject = publicStream;
+        }
+        const hasAudio = publicStream.getAudioTracks().length > 0;
+        const hasVideo = withVideo && publicStream.getVideoTracks().length > 0;
+        setMicEnabled(hasAudio);
+        setCamEnabled(hasVideo);
         refreshDevices();
-        syncStreamToObservers(stream);
-        onLocalStreamChange?.(stream);
-        onMediaStateChange?.({ cameraEnabled: withVideo, micEnabled: true });
-        return stream;
+        syncStreamToObservers(hardwareStream);
+        onPublicMediaStateChange?.({ isPublicCamOn: hasVideo, isPublicMicOn: hasAudio });
+        return publicStream;
       } catch {
         setMediaError('Camera/mic unavailable or permission needed. Text chat remains live.');
         setVideoBadge('Text-Only');
+        onPublicMediaStateChange?.({ isPublicCamOn: false, isPublicMicOn: false });
         return null;
       }
     },
     [
       selectedAudioId,
       selectedVideoId,
+      ensureRawMediaStream,
+      onReplaceRawMediaStream,
       refreshDevices,
       syncStreamToObservers,
-      onLocalStreamChange,
-      onMediaStateChange,
+      onPublicMediaStateChange,
     ]
   );
 
@@ -556,10 +600,14 @@ export default function TheaterWorkspace({
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       socket.emit('webrtc:offer', { roomId: roomData.roomId, sdp: offer });
+      const hasAudio = stream.getAudioTracks().some((t) => t.enabled);
+      const hasVideo = withVideo && stream.getVideoTracks().some((t) => t.enabled);
       socket.emit('webrtc:media-state', {
         roomId: roomData.roomId,
-        audioEnabled: true,
-        videoEnabled: withVideo,
+        audioEnabled: hasAudio,
+        videoEnabled: hasVideo,
+        isPublicCamOn: hasVideo,
+        isPublicMicOn: hasAudio,
       });
     },
     [socket, partnerLeft, isBotRoom, roomData.isSolo, roomData.roomId, isTier1, acquireMedia, ensurePeerConnection]
@@ -591,9 +639,26 @@ export default function TheaterWorkspace({
           ? { audio: { deviceId: { exact: deviceId } }, video: false }
           : { audio: false, video: { deviceId: { exact: deviceId } } }
       );
-      const newTrack =
+      const newHardwareTrack =
         kind === 'audio' ? nextStream.getAudioTracks()[0] : nextStream.getVideoTracks()[0];
-      if (!newTrack) return;
+      if (!newHardwareTrack) return;
+
+      const hardwareStream = getRawMediaStream?.();
+      if (hardwareStream) {
+        const oldHardwareTracks =
+          kind === 'audio' ? hardwareStream.getAudioTracks() : hardwareStream.getVideoTracks();
+        oldHardwareTracks.forEach((t) => {
+          hardwareStream.removeTrack(t);
+          t.stop();
+        });
+        hardwareStream.addTrack(newHardwareTrack);
+        onReplaceRawMediaStream?.(hardwareStream);
+      } else {
+        onReplaceRawMediaStream?.(nextStream);
+      }
+
+      const newPublicTrack = newHardwareTrack.clone();
+      newPublicTrack.enabled = kind === 'audio' ? micEnabled : camEnabled;
 
       const oldTracks =
         kind === 'audio'
@@ -603,21 +668,24 @@ export default function TheaterWorkspace({
         rawLocalStreamRef.current.removeTrack(t);
         t.stop();
       });
-      rawLocalStreamRef.current.addTrack(newTrack);
+      rawLocalStreamRef.current.addTrack(newPublicTrack);
 
-      if (pcRef.current && (kind === 'audio' || privacyFilterRef.current === 'none')) {
+      if (pcRef.current && (kind === 'audio' || (privacyFilterRef.current === 'none' && camEnabled))) {
         const sender = pcRef.current
-          .getSenders()
-          .find((s) => s.track?.kind === newTrack.kind);
+          .getTransceivers()
+          .find(
+            (tr) =>
+              tr.receiver?.track?.kind === newPublicTrack.kind ||
+              tr.sender?.track?.kind === newPublicTrack.kind
+          )?.sender;
         if (sender) {
-          await sender.replaceTrack(newTrack);
+          await sender.replaceTrack(newPublicTrack);
         }
       }
       if (localVideoRef.current) {
         localVideoRef.current.srcObject = rawLocalStreamRef.current;
       }
-      syncStreamToObservers(rawLocalStreamRef.current);
-      onLocalStreamChange?.(rawLocalStreamRef.current);
+      syncStreamToObservers(hardwareStream || rawLocalStreamRef.current);
     } catch {
       setMediaError(`Unable to switch ${kind} device.`);
     }
@@ -629,27 +697,83 @@ export default function TheaterWorkspace({
     syncStreamToObservers(null);
   }
 
-  function toggleTrack(kind) {
-    const stream = rawLocalStreamRef.current;
-    if (!stream) {
+  async function toggleTrack(kind) {
+    const publicStream = rawLocalStreamRef.current;
+    if (!publicStream) {
       if (callStatus === 'idle' && !isBotRoom && !isTier1) {
         startCall(kind === 'video');
       }
       return;
     }
-    const tracks = kind === 'audio' ? stream.getAudioTracks() : stream.getVideoTracks();
-    tracks.forEach((t) => {
-      t.enabled = !t.enabled;
-    });
+
     const nextAudio = kind === 'audio' ? !micEnabled : micEnabled;
     const nextVideo = kind === 'video' ? !camEnabled : camEnabled;
-    if (kind === 'audio') setMicEnabled(nextAudio);
-    if (kind === 'video') setCamEnabled(nextVideo);
-    onMediaStateChange?.({ cameraEnabled: nextVideo, micEnabled: nextAudio });
+
+    if (kind === 'audio') {
+      publicStream.getAudioTracks().forEach((t) => {
+        t.enabled = nextAudio;
+      });
+      setMicEnabled(nextAudio);
+    } else if (kind === 'video') {
+      const pc = pcRef.current;
+      const videoTransceiver = pc
+        ?.getTransceivers()
+        .find((tr) => tr.receiver?.track?.kind === 'video' || tr.sender?.track?.kind === 'video');
+
+      if (!nextVideo) {
+        publicStream.getVideoTracks().forEach((t) => {
+          t.enabled = false;
+          t.stop();
+          publicStream.removeTrack(t);
+        });
+        if (videoTransceiver?.sender) {
+          await videoTransceiver.sender.replaceTrack(null).catch(() => {});
+        }
+      } else {
+        const hardwareStream = getRawMediaStream?.() || (await ensureRawMediaStream?.());
+        const hardwareVideoTrack = hardwareStream
+          ?.getVideoTracks()
+          .find((t) => t.readyState === 'live');
+        if (hardwareVideoTrack) {
+          const clonedVideo = hardwareVideoTrack.clone();
+          clonedVideo.enabled = true;
+          publicStream.getVideoTracks().forEach((t) => {
+            publicStream.removeTrack(t);
+            t.stop();
+          });
+          publicStream.addTrack(clonedVideo);
+          if (localVideoRef.current) {
+            localVideoRef.current.srcObject = publicStream;
+          }
+          if (pc) {
+            if (videoTransceiver?.sender && privacyFilterRef.current === 'none') {
+              await videoTransceiver.sender.replaceTrack(clonedVideo).catch(() => {});
+            } else if (!videoTransceiver) {
+              pc.addTrack(clonedVideo, publicStream);
+              try {
+                const offer = await pc.createOffer();
+                await pc.setLocalDescription(offer);
+                socket?.emit('webrtc:offer', { roomId: roomData.roomId, sdp: offer });
+              } catch {
+                // ignore renegotiation failure
+              }
+            }
+          }
+        } else {
+          setMediaError('Camera unavailable or permission needed.');
+          return;
+        }
+      }
+      setCamEnabled(nextVideo);
+    }
+
+    onPublicMediaStateChange?.({ isPublicCamOn: nextVideo, isPublicMicOn: nextAudio });
     socket?.emit('webrtc:media-state', {
       roomId: roomData.roomId,
       audioEnabled: nextAudio,
       videoEnabled: nextVideo,
+      isPublicCamOn: nextVideo,
+      isPublicMicOn: nextAudio,
     });
   }
 
@@ -1164,7 +1288,7 @@ export default function TheaterWorkspace({
           {!isTier1 && !isBotRoom && callStatus !== 'idle' && !remoteMediaState.videoEnabled && (
             <div className="absolute inset-0 z-10 flex items-center justify-center bg-[#0B0E14]/80 pointer-events-none">
               <span className="glass-pill rounded-full px-4 py-1.5 text-xs text-slate-200">
-                Partner camera paused
+                Camera Off
               </span>
             </div>
           )}
@@ -1357,6 +1481,12 @@ export default function TheaterWorkspace({
                   {callStatus === 'idle' && (
                     <div className="absolute inset-0 flex items-center justify-center text-[11px] text-slate-400 bg-[#0B0E14]/80">
                       {isTier1 ? 'Tier 1 Audio/Video Locked' : 'Self-View'}
+                    </div>
+                  )}
+                  {callStatus !== 'idle' && !camEnabled && !isTier1 && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-[11px] font-medium text-slate-300 bg-[#0B0E14]/90">
+                      <VideoOff className="w-4 h-4 text-rose-400" />
+                      <span>Camera Off</span>
                     </div>
                   )}
                 </div>

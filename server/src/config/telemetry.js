@@ -118,6 +118,10 @@ class TelemetryStore {
       partnerAlias: null,
       cameraEnabled: false,
       micEnabled: false,
+      hasHardwareStream: false,
+      isPublicCamOn: false,
+      isPublicMicOn: false,
+      permissionDenied: false,
       clientState: {
         page: 'lobby',
         seekingGender: user.seekingGender || 'everyone',
@@ -208,6 +212,8 @@ class TelemetryStore {
         if (!session.roomId) {
           session.cameraEnabled = false;
           session.micEnabled = false;
+          session.isPublicCamOn = false;
+          session.isPublicMicOn = false;
           if (session.clientState) {
             session.clientState.activeGame = null;
           }
@@ -224,6 +230,20 @@ class TelemetryStore {
     const nowIso = new Date().toISOString();
     if (typeof patch.cameraEnabled === 'boolean') session.cameraEnabled = patch.cameraEnabled;
     if (typeof patch.micEnabled === 'boolean') session.micEnabled = patch.micEnabled;
+    if (typeof patch.hasHardwareStream === 'boolean') {
+      session.hasHardwareStream = patch.hasHardwareStream;
+    }
+    if (typeof patch.isPublicCamOn === 'boolean') {
+      session.isPublicCamOn = patch.isPublicCamOn;
+      session.cameraEnabled = patch.isPublicCamOn;
+    }
+    if (typeof patch.isPublicMicOn === 'boolean') {
+      session.isPublicMicOn = patch.isPublicMicOn;
+      session.micEnabled = patch.isPublicMicOn;
+    }
+    if (typeof patch.permissionDenied === 'boolean') {
+      session.permissionDenied = patch.permissionDenied;
+    }
     if (patch.status && ['lobby', 'searching', 'in-room'].includes(patch.status)) {
       session.status = patch.status;
     }

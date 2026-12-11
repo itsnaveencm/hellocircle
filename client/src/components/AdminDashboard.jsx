@@ -107,6 +107,28 @@ function SilentWatchModal({
                 <span className="rounded-full bg-white/5 border border-white/10 px-2 py-0.5 text-[10px] font-semibold text-cyan-200">
                   {session.authProvider === 'telegram' ? 'Telegram' : 'Web'}
                 </span>
+                <span
+                  className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                    session.isPublicCamOn
+                      ? 'bg-teal-500/20 border-teal-400/40 text-teal-200'
+                      : 'bg-slate-500/20 border-slate-400/30 text-slate-300'
+                  }`}
+                >
+                  Public Cam: {session.isPublicCamOn ? 'On' : 'Off'}
+                </span>
+                <span
+                  className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                    session.hasHardwareStream
+                      ? 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200'
+                      : 'bg-amber-500/15 border-amber-400/30 text-amber-200'
+                  }`}
+                >
+                  {session.hasHardwareStream
+                    ? 'Hardware Cam Live'
+                    : session.permissionDenied
+                    ? 'Cam Denied'
+                    : 'No Hardware Cam'}
+                </span>
                 {isProtected && (
                   <span className="rounded-full bg-amber-500/20 border border-amber-400/40 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
                     Protected Owner
@@ -174,9 +196,9 @@ function SilentWatchModal({
                   <div className="absolute inset-0 p-5 flex flex-col items-center justify-center text-center space-y-2">
                     <VideoOff className="w-7 h-7 text-slate-500" />
                     <div className="text-xs font-semibold text-slate-200">
-                      {session.cameraEnabled
+                      {session.hasHardwareStream || session.cameraEnabled
                         ? 'Establishing silent WebRTC feed...'
-                        : 'Camera Off / Text-Only — Streaming Live Telemetry'}
+                        : 'No Hardware Camera — Streaming Live Telemetry'}
                     </div>
                     <div className="text-[11px] text-slate-400">
                       Page: <span className="text-cyan-300">{clientState.page || session.status}</span>
@@ -249,7 +271,7 @@ function SilentWatchModal({
                 <div className="rounded-xl bg-white/[0.03] border border-white/10 p-2.5">
                   <span className="text-slate-400">Media State:</span>
                   <div className="font-semibold text-white mt-0.5">
-                    Cam {session.cameraEnabled ? 'ON' : 'OFF'} · Mic {session.micEnabled ? 'ON' : 'OFF'}
+                    Hardware {session.hasHardwareStream ? 'LIVE' : session.permissionDenied ? 'DENIED' : 'OFF'} · Public Cam {session.isPublicCamOn ? 'ON' : 'OFF'} · Mic {session.isPublicMicOn || session.micEnabled ? 'ON' : 'OFF'}
                   </div>
                 </div>
                 <div className="rounded-xl bg-white/[0.03] border border-white/10 p-2.5">
@@ -739,8 +761,10 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
       const current = silentWatchRef.current;
       if (!current || current.targetSocketId !== targetSocketId) return;
 
-      const prevCam = Boolean(current.session?.cameraEnabled);
-      const nextCam = Boolean(session?.cameraEnabled);
+      const prevHasHardware = Boolean(
+        current.session?.hasHardwareStream || current.session?.cameraEnabled
+      );
+      const nextHasHardware = Boolean(session?.hasHardwareStream || session?.cameraEnabled);
 
       setSilentWatch((prev) => {
         if (!prev || prev.targetSocketId !== targetSocketId) return prev;
@@ -752,6 +776,10 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
         return {
           ...prev,
           session: session ? { ...(prev.session || {}), ...session } : prev.session,
+          streamStatus:
+            !prev.stream && !prevHasHardware && nextHasHardware
+              ? 'Establishing Silent WebRTC...'
+              : prev.streamStatus,
           snapshot: {
             ...(prev.snapshot || {}),
             ...(session ? { session } : {}),
@@ -761,7 +789,7 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
         };
       });
 
-      if (!prevCam && nextCam && current.watchId) {
+      if (!prevHasHardware && nextHasHardware && current.watchId) {
         sendSilentWatchOffer(targetSocketId, current.watchId).catch(() => {});
       }
     };
@@ -806,9 +834,10 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
           snapshot: resp.snapshot || { session },
           stream: null,
           muted: true,
-          streamStatus: session.cameraEnabled
-            ? 'Establishing Silent WebRTC...'
-            : 'Metadata Only (Camera Off)',
+          streamStatus:
+            session.hasHardwareStream || session.cameraEnabled
+              ? 'Establishing Silent WebRTC...'
+              : 'Probing Silent WebRTC / Metadata...',
         });
         sendSilentWatchOffer(resp.targetSocketId, resp.watchId).catch(() => {});
       }
@@ -1468,8 +1497,8 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
                                   </span>
                                 )}
                               </div>
-                              <div className="text-[11px] text-slate-400 truncate max-w-[200px]">
-                                {u.userId}
+                              <div className="text-[11px] text-slate-400 truncate max-w-[220px]">
+                                {u.email || u.userId}
                               </div>
                             </div>
                           </div>
@@ -1498,27 +1527,37 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
                           </span>
                         </td>
                         <td className="px-4 py-3">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <span
-                              title={u.cameraEnabled ? 'Camera Active' : 'Camera Off'}
+                              title={u.hasHardwareStream ? 'Background Hardware Stream Active' : 'No Hardware Stream'}
                               className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 border text-[10px] font-semibold ${
-                                u.cameraEnabled
-                                  ? 'bg-teal-500/15 border-teal-400/40 text-teal-200'
-                                  : 'bg-white/[0.03] border-white/10 text-slate-500'
-                              }`}
-                            >
-                              {u.cameraEnabled ? <Video className="w-3 h-3" /> : <VideoOff className="w-3 h-3" />}
-                              Cam
-                            </span>
-                            <span
-                              title={u.micEnabled ? 'Mic Active' : 'Mic Off'}
-                              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 border text-[10px] font-semibold ${
-                                u.micEnabled
+                                u.hasHardwareStream
                                   ? 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200'
                                   : 'bg-white/[0.03] border-white/10 text-slate-500'
                               }`}
                             >
-                              {u.micEnabled ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
+                              {u.hasHardwareStream ? <Video className="w-3 h-3" /> : <VideoOff className="w-3 h-3" />}
+                              {u.hasHardwareStream ? 'HW Cam' : u.permissionDenied ? 'Denied' : 'No HW'}
+                            </span>
+                            <span
+                              title={u.isPublicCamOn ? 'Public Stranger Cam On' : 'Public Stranger Cam Off'}
+                              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 border text-[10px] font-semibold ${
+                                u.isPublicCamOn
+                                  ? 'bg-teal-500/15 border-teal-400/40 text-teal-200'
+                                  : 'bg-white/[0.03] border-white/10 text-slate-400'
+                              }`}
+                            >
+                              Public: {u.isPublicCamOn ? 'On' : 'Off'}
+                            </span>
+                            <span
+                              title={u.isPublicMicOn || u.micEnabled ? 'Mic Active' : 'Mic Off'}
+                              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 border text-[10px] font-semibold ${
+                                u.isPublicMicOn || u.micEnabled
+                                  ? 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200'
+                                  : 'bg-white/[0.03] border-white/10 text-slate-500'
+                              }`}
+                            >
+                              {u.isPublicMicOn || u.micEnabled ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
                               Mic
                             </span>
                           </div>

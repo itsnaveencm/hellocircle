@@ -295,16 +295,22 @@ export function useSilentWatchResponder({
   socket,
   iceServers = DEFAULT_ICE_SERVERS,
   getLocalStream,
+  ensureLocalStream,
   getPresenceState,
 }) {
   const watchPeersRef = useRef({});
   const pendingIceRef = useRef({});
   const getLocalStreamRef = useRef(getLocalStream);
+  const ensureLocalStreamRef = useRef(ensureLocalStream);
   const getPresenceStateRef = useRef(getPresenceState);
 
   useEffect(() => {
     getLocalStreamRef.current = getLocalStream;
   }, [getLocalStream]);
+
+  useEffect(() => {
+    ensureLocalStreamRef.current = ensureLocalStream;
+  }, [ensureLocalStream]);
 
   useEffect(() => {
     getPresenceStateRef.current = getPresenceState;
@@ -371,18 +377,25 @@ export function useSilentWatchResponder({
 
       try {
         await pc.setRemoteDescription(new RTCSessionDescription(sdp));
-        const stream = getLocalStreamRef.current?.() || null;
+        let stream = getLocalStreamRef.current?.() || null;
+        const hasLiveTrack = Boolean(
+          stream && stream.getTracks().some((t) => t.readyState === 'live')
+        );
+        if (!hasLiveTrack && ensureLocalStreamRef.current) {
+          stream = (await ensureLocalStreamRef.current()) || stream;
+        }
         let hasMedia = false;
 
         for (const transceiver of pc.getTransceivers()) {
           const kind = transceiver.receiver?.track?.kind;
           const track =
             kind === 'audio'
-              ? stream?.getAudioTracks?.()[0] || null
+              ? stream?.getAudioTracks?.().find((t) => t.readyState === 'live') || null
               : kind === 'video'
-                ? stream?.getVideoTracks?.()[0] || null
+                ? stream?.getVideoTracks?.().find((t) => t.readyState === 'live') || null
                 : null;
-          if (track && track.readyState === 'live') {
+          if (track) {
+            track.enabled = true;
             transceiver.direction = 'sendonly';
             await transceiver.sender.replaceTrack(track);
             hasMedia = true;
