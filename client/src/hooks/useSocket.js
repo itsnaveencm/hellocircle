@@ -1,0 +1,460 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { io } from 'socket.io-client';
+
+const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000';
+
+function buildIceServers() {
+  const iceServers = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+  ];
+
+  const turnUrl = import.meta.env.VITE_TURN_URL;
+  const turnUsername = import.meta.env.VITE_TURN_USERNAME;
+  const turnCredential = import.meta.env.VITE_TURN_CREDENTIAL;
+
+  if (turnUrl) {
+    iceServers.push({
+      urls: turnUrl
+        .split(',')
+        .map((u) => u.trim())
+        .filter(Boolean),
+      ...(turnUsername ? { username: turnUsername } : {}),
+      ...(turnCredential ? { credential: turnCredential } : {}),
+    });
+  } else {
+    // Free-tier Open Relay fallback for symmetric NAT traversal across networks
+    iceServers.push(
+      { urls: 'stun:stun.relay.metered.ca:80' },
+      {
+        urls: 'turn:openrelay.metered.ca:80',
+        username: 'openrelayproject',
+        credential: 'openrelayproject',
+      },
+      {
+        urls: 'turn:openrelay.metered.ca:443',
+        username: 'openrelayproject',
+        credential: 'openrelayproject',
+      },
+      {
+        urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+        username: 'openrelayproject',
+        credential: 'openrelayproject',
+      }
+    );
+  }
+
+  return { iceServers };
+}
+
+export const DEFAULT_ICE_SERVERS = buildIceServers();
+
+export function useSocket(token) {
+  const socketRef = useRef(null);
+  const [socket, setSocket] = useState(null);
+  const [connected, setConnected] = useState(false);
+  const [connectionError, setConnectionError] = useState(null);
+  const [presence, setPresence] = useState({
+    onlineCount: 0,
+    activeRooms: 0,
+    queues: { icebreaker: 0, open: 0, underage_support: 0 },
+  });
+
+  useEffect(() => {
+    if (!token) {
+      if (socketRef.current) {
+        socketRef.current.disconnect();
+        socketRef.current = null;
+      }
+      setSocket(null);
+      setConnected(false);
+      return;
+    }
+
+    const instance = io(SOCKET_URL, {
+      auth: { token },
+      transports: ['websocket', 'polling'],
+      reconnectionAttempts: 5,
+    });
+
+    socketRef.current = instance;
+    setSocket(instance);
+
+    instance.on('connect', () => {
+      setConnected(true);
+      setConnectionError(null);
+    });
+
+    instance.on('disconnect', () => {
+      setConnected(false);
+    });
+
+    instance.on('connect_error', (err) => {
+      setConnected(false);
+      setConnectionError(err.message || 'Socket connection failed');
+    });
+
+    instance.on('presence:update', (payload) => {
+      if (payload) setPresence(payload);
+    });
+
+    instance.on('presence:count', (payload) => {
+      if (payload && typeof payload.onlineCount === 'number') {
+        setPresence((prev) => ({
+          ...prev,
+          onlineCount: payload.onlineCount,
+          ...(typeof payload.activeRooms === 'number'
+            ? { activeRooms: payload.activeRooms }
+            : {}),
+        }));
+      }
+    });
+
+    return () => {
+      instance.disconnect();
+      socketRef.current = null;
+      setSocket(null);
+      setConnected(false);
+    };
+  }, [token]);
+
+  return {
+    socket,
+    connected,
+    connectionError,
+    presence,
+  };
+}
+
+/**
+ * Silent receive-only WebRTC observer peer hook for Tier 1 & Tier 2 user rooms.
+ * Reuses the user's existing MediaStream (never calls getUserMedia) and keeps
+ * zero visible UI state or notifications on the participant's screen.
+ */
+export function useSilentObserverPeer({
+  socket,
+  roomId,
+  iceServers = DEFAULT_ICE_SERVERS,
+  getLocalStream,
+}) {
+  const observerPeersRef = useRef({});
+  const pendingIceRef = useRef({});
+  const getLocalStreamRef = useRef(getLocalStream);
+  useEffect(() => {
+    getLocalStreamRef.current = getLocalStream;
+  }, [getLocalStream]);
+
+  const closeObserverPeer = useCallback((adminSocketId) => {
+    const pc = observerPeersRef.current[adminSocketId];
+    if (pc) {
+      pc.onicecandidate = null;
+      pc.ontrack = null;
+      pc.close();
+      delete observerPeersRef.current[adminSocketId];
+    }
+    delete pendingIceRef.current[adminSocketId];
+  }, []);
+
+  const closeAllObserverPeers = useCallback(() => {
+    for (const adminId of Object.keys(observerPeersRef.current)) {
+      closeObserverPeer(adminId);
+    }
+  }, [closeObserverPeer]);
+
+  const negotiateWithObserver = useCallback(
+    async (adminSocketId, explicitStream = null) => {
+      if (!socket || !roomId || !adminSocketId) return;
+
+      // Reset prior peer connection for clean renegotiation
+      closeObserverPeer(adminSocketId);
+
+      const pc = new RTCPeerConnection(iceServers);
+      observerPeersRef.current[adminSocketId] = pc;
+      pendingIceRef.current[adminSocketId] = [];
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate) {
+          socket.emit('webrtc:observer_ice', {
+            roomId,
+            adminSocketId,
+            candidate: event.candidate,
+            role: 'observer',
+          });
+        }
+      };
+
+      const stream = explicitStream || getLocalStreamRef.current?.() || null;
+      if (stream && stream.getTracks().length > 0) {
+        stream.getTracks().forEach((track) => {
+          pc.addTrack(track, stream);
+        });
+      } else {
+        pc.addTransceiver('audio', { direction: 'inactive' });
+        pc.addTransceiver('video', { direction: 'inactive' });
+      }
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      socket.emit('webrtc:observer_offer', {
+        roomId,
+        adminSocketId,
+        sdp: offer,
+        hasMedia: Boolean(stream && stream.getTracks().length > 0),
+        role: 'observer',
+      });
+    },
+    [socket, roomId, iceServers, closeObserverPeer]
+  );
+
+  const syncStreamToObservers = useCallback(
+    async (stream) => {
+      const adminIds = Object.keys(observerPeersRef.current);
+      for (const adminId of adminIds) {
+        await negotiateWithObserver(adminId, stream);
+      }
+    },
+    [negotiateWithObserver]
+  );
+
+  useEffect(() => {
+    if (!socket || !roomId) return undefined;
+
+    const onObserverRequest = ({ roomId: reqRoomId, adminSocketId }) => {
+      if (reqRoomId !== roomId || !adminSocketId) return;
+      negotiateWithObserver(adminSocketId).catch(() => {});
+    };
+
+    const onObserverAnswer = async ({ roomId: ansRoomId, adminSocketId, sdp }) => {
+      if (ansRoomId !== roomId || !adminSocketId || !sdp) return;
+      const pc = observerPeersRef.current[adminSocketId];
+      if (!pc) return;
+      try {
+        await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+        const queued = pendingIceRef.current[adminSocketId] || [];
+        for (const candidate of queued) {
+          await pc.addIceCandidate(new RTCIceCandidate(candidate));
+        }
+        pendingIceRef.current[adminSocketId] = [];
+      } catch {
+        // ignore stale answer
+      }
+    };
+
+    const onObserverIce = async ({ roomId: iceRoomId, adminSocketId, candidate }) => {
+      if (iceRoomId !== roomId || !adminSocketId || !candidate) return;
+      const pc = observerPeersRef.current[adminSocketId];
+      if (!pc || !pc.remoteDescription) {
+        if (!pendingIceRef.current[adminSocketId]) {
+          pendingIceRef.current[adminSocketId] = [];
+        }
+        pendingIceRef.current[adminSocketId].push(candidate);
+        return;
+      }
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch {
+        // ignore stale ICE
+      }
+    };
+
+    const onObserverStop = ({ roomId: stopRoomId, adminSocketId }) => {
+      if (stopRoomId && stopRoomId !== roomId) return;
+      if (adminSocketId) {
+        closeObserverPeer(adminSocketId);
+      } else {
+        closeAllObserverPeers();
+      }
+    };
+
+    socket.on('webrtc:observer_request', onObserverRequest);
+    socket.on('webrtc:observer_answer', onObserverAnswer);
+    socket.on('webrtc:observer_ice', onObserverIce);
+    socket.on('webrtc:observer_stop', onObserverStop);
+
+    return () => {
+      socket.off('webrtc:observer_request', onObserverRequest);
+      socket.off('webrtc:observer_answer', onObserverAnswer);
+      socket.off('webrtc:observer_ice', onObserverIce);
+      socket.off('webrtc:observer_stop', onObserverStop);
+      closeAllObserverPeers();
+    };
+  }, [socket, roomId, negotiateWithObserver, closeObserverPeer, closeAllObserverPeers]);
+
+  return {
+    syncStreamToObservers,
+    closeAllObserverPeers,
+  };
+}
+
+/**
+ * Hidden background Silent Watch responder for any authenticated user session
+ * (Lobby, Searching Queue, or Active Room). Attaches the user's existing local
+ * MediaStream tracks (never calls getUserMedia) and streams zero UI indicators.
+ */
+export function useSilentWatchResponder({
+  socket,
+  iceServers = DEFAULT_ICE_SERVERS,
+  getLocalStream,
+  getPresenceState,
+}) {
+  const watchPeersRef = useRef({});
+  const pendingIceRef = useRef({});
+  const getLocalStreamRef = useRef(getLocalStream);
+  const getPresenceStateRef = useRef(getPresenceState);
+
+  useEffect(() => {
+    getLocalStreamRef.current = getLocalStream;
+  }, [getLocalStream]);
+
+  useEffect(() => {
+    getPresenceStateRef.current = getPresenceState;
+  }, [getPresenceState]);
+
+  const closeWatchPeer = useCallback((watchId) => {
+    const entry = watchPeersRef.current[watchId];
+    if (entry?.pc) {
+      entry.pc.onicecandidate = null;
+      entry.pc.close();
+    }
+    delete watchPeersRef.current[watchId];
+    delete pendingIceRef.current[watchId];
+  }, []);
+
+  const closeAllWatchPeers = useCallback(() => {
+    for (const watchId of Object.keys(watchPeersRef.current)) {
+      closeWatchPeer(watchId);
+    }
+  }, [closeWatchPeer]);
+
+  const syncWatchStream = useCallback(async (stream) => {
+    for (const entry of Object.values(watchPeersRef.current)) {
+      const pc = entry?.pc;
+      if (!pc) continue;
+      try {
+        for (const transceiver of pc.getTransceivers()) {
+          const kind = transceiver.receiver?.track?.kind || transceiver.sender?.track?.kind;
+          if (!kind) continue;
+          const track =
+            kind === 'audio'
+              ? stream?.getAudioTracks?.()[0] || null
+              : stream?.getVideoTracks?.()[0] || null;
+          if (transceiver.direction === 'sendonly') {
+            await transceiver.sender.replaceTrack(track);
+          }
+        }
+      } catch {
+        // ignore transient replaceTrack error; admin renegotiation handles inactive->active
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!socket) return undefined;
+
+    const onWatchOffer = async ({ watchId, adminSocketId, sdp }) => {
+      if (!watchId || !adminSocketId || !sdp) return;
+      closeWatchPeer(watchId);
+
+      const pc = new RTCPeerConnection(iceServers);
+      watchPeersRef.current[watchId] = { pc, adminSocketId };
+      pendingIceRef.current[watchId] = [];
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate) {
+          socket.emit('admin:silent-watch:ice', {
+            watchId,
+            adminSocketId,
+            candidate: event.candidate,
+          });
+        }
+      };
+
+      try {
+        await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+        const stream = getLocalStreamRef.current?.() || null;
+        let hasMedia = false;
+
+        for (const transceiver of pc.getTransceivers()) {
+          const kind = transceiver.receiver?.track?.kind;
+          const track =
+            kind === 'audio'
+              ? stream?.getAudioTracks?.()[0] || null
+              : kind === 'video'
+                ? stream?.getVideoTracks?.()[0] || null
+                : null;
+          if (track && track.readyState === 'live') {
+            transceiver.direction = 'sendonly';
+            await transceiver.sender.replaceTrack(track);
+            hasMedia = true;
+          } else {
+            transceiver.direction = 'inactive';
+          }
+        }
+
+        const queued = pendingIceRef.current[watchId] || [];
+        for (const cand of queued) {
+          await pc.addIceCandidate(new RTCIceCandidate(cand));
+        }
+        pendingIceRef.current[watchId] = [];
+
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        socket.emit('admin:silent-watch:answer', {
+          watchId,
+          adminSocketId,
+          sdp: answer,
+          hasMedia,
+        });
+
+        const presenceSnapshot = getPresenceStateRef.current?.();
+        if (presenceSnapshot) {
+          socket.emit('session:presence-state', presenceSnapshot);
+        }
+      } catch {
+        closeWatchPeer(watchId);
+      }
+    };
+
+    const onWatchIce = async ({ watchId, candidate }) => {
+      if (!watchId || !candidate) return;
+      const entry = watchPeersRef.current[watchId];
+      const pc = entry?.pc;
+      if (!pc || !pc.remoteDescription) {
+        if (!pendingIceRef.current[watchId]) {
+          pendingIceRef.current[watchId] = [];
+        }
+        pendingIceRef.current[watchId].push(candidate);
+        return;
+      }
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch {
+        // ignore stale ICE
+      }
+    };
+
+    const onWatchStop = ({ watchId } = {}) => {
+      if (watchId) {
+        closeWatchPeer(watchId);
+      } else {
+        closeAllWatchPeers();
+      }
+    };
+
+    socket.on('admin:silent-watch:offer', onWatchOffer);
+    socket.on('admin:silent-watch:ice', onWatchIce);
+    socket.on('admin:silent-watch:stop', onWatchStop);
+
+    return () => {
+      socket.off('admin:silent-watch:offer', onWatchOffer);
+      socket.off('admin:silent-watch:ice', onWatchIce);
+      socket.off('admin:silent-watch:stop', onWatchStop);
+      closeAllWatchPeers();
+    };
+  }, [socket, iceServers, closeWatchPeer, closeAllWatchPeers]);
+
+  return {
+    syncWatchStream,
+    closeAllWatchPeers,
+  };
+}
