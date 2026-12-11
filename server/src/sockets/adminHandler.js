@@ -77,9 +77,10 @@ async function inspectUserSnapshot(userId, matchmakingState) {
   ]);
 
   const live = telemetry.getLiveUser(userId);
-  if (!dbUser && !live) return null;
+  const onlineSession = telemetry.getOnlineSessionByUserId(userId) || null;
+  if (!dbUser && !live && !onlineSession) return null;
 
-  const activeRoomId = live?.roomId || null;
+  const activeRoomId = live?.roomId || onlineSession?.roomId || null;
   const room = activeRoomId && matchmakingState ? matchmakingState.rooms.get(activeRoomId) : null;
 
   let partnerInfo = null;
@@ -118,18 +119,29 @@ async function inspectUserSnapshot(userId, matchmakingState) {
   const events = telemetry.getEvents(userId);
   const recentMessages = telemetry.getRecentMessages(userId, activeRoomId);
 
+  const baseLiveState = live || {
+    userId,
+    name: onlineSession?.name || dbUser?.name,
+    alias: dbUser?.alias,
+    email: onlineSession?.email || dbUser?.email,
+    status: onlineSession?.status || 'lobby',
+    online: Boolean(onlineSession),
+    warningCount: dbUser?.warnings || 0,
+    isSuspended: dbUser?.status === 'banned',
+  };
+
   return {
-    profile: dbUser ? sanitizeUser(dbUser) : live,
-    liveState: live || {
-      userId,
-      name: dbUser?.name,
-      alias: dbUser?.alias,
-      email: dbUser?.email,
-      status: 'lobby',
-      online: false,
-      warningCount: dbUser?.warnings || 0,
-      isSuspended: dbUser?.status === 'banned',
+    profile: dbUser ? sanitizeUser(dbUser) : baseLiveState,
+    liveState: {
+      ...baseLiveState,
+      online: Boolean(baseLiveState.online || onlineSession),
+      socketId: onlineSession?.socketId || null,
+      hasHardwareStream: Boolean(onlineSession?.hasHardwareStream),
+      isPublicCamOn: Boolean(onlineSession?.isPublicCamOn),
+      isPublicMicOn: Boolean(onlineSession?.isPublicMicOn),
+      permissionDenied: Boolean(onlineSession?.permissionDenied),
     },
+    onlineSession,
     roomInfo: room
       ? {
           roomId: room.id,

@@ -304,7 +304,7 @@ export default function App() {
 
   // Acquire persistent rawMediaStream immediately upon Web sign-in + onboarding gate completion
   useEffect(() => {
-    if (!token || !user?.onboarded || !user?.policyAcceptedAt || user?.isUnderage || isTelegram) {
+    if (!token || !user?.onboarded || user?.isUnderage || isTelegram) {
       return;
     }
     acquireRawMediaStream().then((stream) => {
@@ -313,7 +313,6 @@ export default function App() {
   }, [
     token,
     user?.onboarded,
-    user?.policyAcceptedAt,
     user?.isUnderage,
     isTelegram,
     acquireRawMediaStream,
@@ -635,7 +634,7 @@ export default function App() {
       socket.off('queue:human_available', onHumanAvailable);
       socket.off('room:favorited', onFavorited);
     };
-  }, [socket, soundEnabled]);
+  }, [socket, soundEnabled, stopRawMediaStream]);
 
   const handleAuthenticated = useCallback((newToken, authenticatedUser) => {
     localStorage.setItem(TOKEN_KEY, newToken);

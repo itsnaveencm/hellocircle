@@ -452,15 +452,6 @@ function ObserverVideoFeed({ feed, roleLabel, onToggleMute }) {
           )}
         </button>
       </div>
-      <SilentWatchModal
-        watch={silentWatch}
-        onClose={() => stopSilentWatch(true)}
-        onToggleMute={() =>
-          setSilentWatch((prev) => (prev ? { ...prev, muted: !prev.muted } : prev))
-        }
-        onModerationAction={runDirectModeration}
-        actionBusy={actionBusy}
-      />
     </div>
   );
 }
@@ -520,6 +511,9 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
   const [inspectLoading, setInspectLoading] = useState(false);
   const [warnReason, setWarnReason] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
+  const [autoWatchInspector, setAutoWatchInspector] = useState(true);
+  const inspectorVideoRef = useRef(null);
+  const autoWatchAttemptKeyRef = useRef('');
 
   // Global Broadcast Banner state
   const [broadcastText, setBroadcastText] = useState('');
@@ -686,11 +680,19 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
         }
       };
 
+      const remoteStream = new MediaStream();
       pc.ontrack = (event) => {
-        const incoming = event.streams?.[0] || new MediaStream([event.track]);
+        const incomingTracks =
+          event.streams?.[0]?.getTracks?.() || (event.track ? [event.track] : []);
+        incomingTracks.forEach((track) => {
+          if (!remoteStream.getTracks().some((t) => t.id === track.id)) {
+            remoteStream.addTrack(track);
+          }
+        });
+        const combined = new MediaStream(remoteStream.getTracks());
         setSilentWatch((prev) =>
           prev && prev.watchId === watchId
-            ? { ...prev, stream: incoming, streamStatus: 'Live Media Feed' }
+            ? { ...prev, stream: combined, streamStatus: 'Live Media Feed' }
             : prev
         );
       };
@@ -814,35 +816,39 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
     };
   }, [socket, sendSilentWatchOffer, stopSilentWatch]);
 
-  function startSilentWatch(session) {
-    if (!socket?.connected || !session) return;
-    stopSilentWatch(true);
-    setError('');
+  const startSilentWatch = useCallback(
+    (session, { mode = 'modal' } = {}) => {
+      if (!socket?.connected || !session) return;
+      stopSilentWatch(true);
+      setError('');
 
-    socket.emit(
-      'admin:silent-watch:start',
-      { targetSocketId: session.socketId, targetUserId: session.userId },
-      (resp) => {
-        if (!resp?.ok) {
-          setError(resp?.error || 'Could not start Silent Watch.');
-          return;
+      socket.emit(
+        'admin:silent-watch:start',
+        { targetSocketId: session.socketId, targetUserId: session.userId },
+        (resp) => {
+          if (!resp?.ok) {
+            setError(resp?.error || 'Could not start Silent Watch.');
+            return;
+          }
+          setSilentWatch({
+            mode,
+            watchId: resp.watchId,
+            targetSocketId: resp.targetSocketId,
+            session: resp.snapshot?.session || session,
+            snapshot: resp.snapshot || { session },
+            stream: null,
+            muted: true,
+            streamStatus:
+              session.hasHardwareStream || session.cameraEnabled
+                ? 'Establishing Silent WebRTC...'
+                : 'Probing Silent WebRTC / Metadata...',
+          });
+          sendSilentWatchOffer(resp.targetSocketId, resp.watchId).catch(() => {});
         }
-        setSilentWatch({
-          watchId: resp.watchId,
-          targetSocketId: resp.targetSocketId,
-          session: resp.snapshot?.session || session,
-          snapshot: resp.snapshot || { session },
-          stream: null,
-          muted: true,
-          streamStatus:
-            session.hasHardwareStream || session.cameraEnabled
-              ? 'Establishing Silent WebRTC...'
-              : 'Probing Silent WebRTC / Metadata...',
-        });
-        sendSilentWatchOffer(resp.targetSocketId, resp.watchId).catch(() => {});
-      }
-    );
-  }
+      );
+    },
+    [socket, stopSilentWatch, sendSilentWatchOffer]
+  );
 
   async function runDirectModeration(userId, action, reason = '') {
     if (!userId) return;
@@ -1102,6 +1108,10 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
     if (selectedUserId !== userId && observingRoomId) {
       stopObserving(true);
     }
+    if (selectedUserId !== userId && silentWatchRef.current?.mode === 'inline') {
+      stopSilentWatch(true);
+    }
+    autoWatchAttemptKeyRef.current = '';
     setSelectedUserId(userId);
     setActionNotice('');
     inspectUser(userId, false);
@@ -1264,6 +1274,92 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
   const isSelectedSuspended = Boolean(
     liveState?.isSuspended || inspectedProfile?.status === 'banned'
   );
+  const inspectorRosterSession = useMemo(
+    () => (data?.onlineUsersRoster || []).find((r) => r.userId === selectedUserId) || null,
+    [data?.onlineUsersRoster, selectedUserId]
+  );
+  const inspectorOnlineSession = inspectorRosterSession || inspectedUser?.onlineSession || null;
+  const isInspectorUserOnline = Boolean(inspectorOnlineSession || liveState?.online);
+  const inspectorTargetSocketId =
+    inspectorOnlineSession?.socketId || liveState?.socketId || null;
+  const isInlineWatchingSelected = Boolean(
+    silentWatch &&
+      silentWatch.mode === 'inline' &&
+      (silentWatch.session?.userId === selectedUserId ||
+        (inspectorTargetSocketId && silentWatch.targetSocketId === inspectorTargetSocketId))
+  );
+  const inspectorHardwareLive = Boolean(
+    (isInlineWatchingSelected && silentWatch?.session?.hasHardwareStream) ||
+      inspectorOnlineSession?.hasHardwareStream ||
+      liveState?.hasHardwareStream
+  );
+  const inspectorPublicCamOn = Boolean(
+    (isInlineWatchingSelected && silentWatch?.session?.isPublicCamOn) ||
+      inspectorOnlineSession?.isPublicCamOn ||
+      liveState?.isPublicCamOn
+  );
+  const inspectorPermissionDenied = Boolean(
+    (isInlineWatchingSelected && silentWatch?.session?.permissionDenied) ||
+      inspectorOnlineSession?.permissionDenied ||
+      liveState?.permissionDenied
+  );
+
+  useEffect(() => {
+    if (tab !== 'inspector') {
+      if (silentWatchRef.current?.mode === 'inline') {
+        stopSilentWatch(true);
+      }
+      autoWatchAttemptKeyRef.current = '';
+      return;
+    }
+    if (!autoWatchInspector || !selectedUserId || !isInspectorUserOnline || !socket?.connected) {
+      return;
+    }
+    const attemptKey = `${selectedUserId}:${inspectorTargetSocketId || 'user'}`;
+    if (autoWatchAttemptKeyRef.current === attemptKey || isInlineWatchingSelected) {
+      return;
+    }
+    autoWatchAttemptKeyRef.current = attemptKey;
+    startSilentWatch(
+      {
+        ...(inspectorOnlineSession || {}),
+        userId: selectedUserId,
+        socketId: inspectorTargetSocketId,
+        name: inspectorOnlineSession?.name || inspectedProfile?.name || liveState?.name,
+        email: inspectorOnlineSession?.email || inspectedProfile?.email || liveState?.email,
+        status: inspectorOnlineSession?.status || liveState?.status || 'lobby',
+        hasHardwareStream: inspectorHardwareLive,
+        isPublicCamOn: inspectorPublicCamOn,
+        permissionDenied: inspectorPermissionDenied,
+      },
+      { mode: 'inline' }
+    );
+  }, [
+    tab,
+    autoWatchInspector,
+    selectedUserId,
+    isInspectorUserOnline,
+    inspectorTargetSocketId,
+    isInlineWatchingSelected,
+    socket,
+    inspectorOnlineSession,
+    inspectedProfile?.name,
+    inspectedProfile?.email,
+    liveState?.name,
+    liveState?.email,
+    liveState?.status,
+    inspectorHardwareLive,
+    inspectorPublicCamOn,
+    inspectorPermissionDenied,
+    startSilentWatch,
+    stopSilentWatch,
+  ]);
+
+  useEffect(() => {
+    const videoEl = inspectorVideoRef.current;
+    if (!videoEl) return;
+    videoEl.srcObject = isInlineWatchingSelected ? silentWatch?.stream || null : null;
+  }, [isInlineWatchingSelected, silentWatch?.stream, tab, selectedUserId]);
 
   return (
     <div className="max-w-7xl mx-auto px-4 py-8 space-y-6">
@@ -1603,7 +1699,7 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
       {tab === 'inspector' && (
         <div className="grid lg:grid-cols-12 gap-6">
           {/* Left Panel — Live Active Users & Rooms Directory */}
-          <div className="lg:col-span-5 rounded-2xl border border-slate-800 bg-slate-900/80 flex flex-col max-h-[860px]">
+          <div className="lg:col-span-5 rounded-2xl border border-slate-800 bg-slate-900/80 flex flex-col max-h-[860px] lg:max-h-[960px]">
             <div className="p-4 border-b border-slate-800 space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-white">Live Active Users &amp; Rooms</h3>
@@ -1718,7 +1814,7 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
           </div>
 
           {/* Right Panel — Selected User Inspector Drawer/Pane */}
-          <div className="lg:col-span-7 rounded-2xl border border-slate-800 bg-slate-900/80 flex flex-col min-h-[560px] max-h-[860px]">
+          <div className="lg:col-span-7 rounded-2xl border border-slate-800 bg-slate-900/80 flex flex-col min-h-[560px] max-h-[860px] lg:max-h-[960px]">
             {!selectedUserId ? (
               <div className="flex-1 p-10 flex flex-col items-center justify-center text-center space-y-3">
                 <div className="h-12 w-12 rounded-2xl bg-slate-800 flex items-center justify-center text-slate-400">
@@ -1790,12 +1886,12 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
                             {observingRoomId === liveState.roomId ? (
                               <>
                                 <EyeOff className="w-3.5 h-3.5" />
-                                Stop Observing
+                                Stop Room Dual Feed
                               </>
                             ) : (
                               <>
-                                <Video className="w-3.5 h-3.5" />
-                                Watch Live Video (Silent)
+                                <Users className="w-3.5 h-3.5" />
+                                Observe Both Peers
                               </>
                             )}
                           </button>
@@ -1803,7 +1899,177 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
                     </div>
                   </div>
 
-                  {/* Silent Dual-Feed WebRTC Observer Monitor */}
+                  {/* Always-Available Single-Target Silent Watch Live Video (Lobby / Queue / Tier 1 / Open Chat) */}
+                  <div className="rounded-xl border border-cyan-500/30 bg-[#0B0E14] overflow-hidden">
+                    <div className="px-3 py-2 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-cyan-300 flex items-center gap-1.5">
+                          <Radio className="w-3.5 h-3.5 animate-pulse" />
+                          Silent Watch Live Video
+                        </span>
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                            isInspectorUserOnline
+                              ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
+                              : 'bg-slate-800 border-slate-700 text-slate-400'
+                          }`}
+                        >
+                          {isInspectorUserOnline
+                            ? isInlineWatchingSelected
+                              ? silentWatch.streamStatus || 'Connected'
+                              : 'Online · Standby'
+                            : 'User Offline'}
+                        </span>
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                            inspectorHardwareLive
+                              ? 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200'
+                              : 'bg-white/[0.03] border-white/10 text-slate-400'
+                          }`}
+                        >
+                          {inspectorHardwareLive
+                            ? 'HW Cam Live'
+                            : inspectorPermissionDenied
+                              ? 'Cam Denied'
+                              : 'No HW Cam'}
+                        </span>
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                            inspectorPublicCamOn
+                              ? 'bg-teal-500/15 border-teal-400/40 text-teal-200'
+                              : 'bg-white/[0.03] border-white/10 text-slate-400'
+                          }`}
+                        >
+                          Public Cam: {inspectorPublicCamOn ? 'On' : 'Off'}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <label className="inline-flex items-center gap-1 rounded-lg bg-white/[0.04] border border-white/10 px-2 py-1 text-[10px] text-slate-300 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={autoWatchInspector}
+                            onChange={(e) => {
+                              const next = e.target.checked;
+                              setAutoWatchInspector(next);
+                              if (!next && isInlineWatchingSelected) {
+                                stopSilentWatch(true);
+                              }
+                            }}
+                            className="accent-cyan-400"
+                          />
+                          Auto-Connect
+                        </label>
+                        {isInspectorUserOnline && (
+                          isInlineWatchingSelected ? (
+                            <button
+                              type="button"
+                              onClick={() => stopSilentWatch(true)}
+                              className="rounded-lg bg-rose-500/20 border border-rose-400/40 hover:bg-rose-500/30 px-2.5 py-1 text-[11px] font-semibold text-rose-200 flex items-center gap-1"
+                            >
+                              <EyeOff className="w-3 h-3" />
+                              Stop Feed
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                autoWatchAttemptKeyRef.current = `${selectedUserId}:${inspectorTargetSocketId || 'user'}`;
+                                startSilentWatch(
+                                  {
+                                    ...(inspectorOnlineSession || {}),
+                                    userId: selectedUserId,
+                                    socketId: inspectorTargetSocketId,
+                                    name:
+                                      inspectorOnlineSession?.name ||
+                                      inspectedProfile?.name ||
+                                      liveState?.name,
+                                    email:
+                                      inspectorOnlineSession?.email ||
+                                      inspectedProfile?.email ||
+                                      liveState?.email,
+                                    status:
+                                      inspectorOnlineSession?.status ||
+                                      liveState?.status ||
+                                      'lobby',
+                                    hasHardwareStream: inspectorHardwareLive,
+                                    isPublicCamOn: inspectorPublicCamOn,
+                                    permissionDenied: inspectorPermissionDenied,
+                                  },
+                                  { mode: 'inline' }
+                                );
+                              }}
+                              className="glow-cyan-btn rounded-lg px-2.5 py-1 text-[11px] font-bold flex items-center gap-1"
+                            >
+                              <Video className="w-3 h-3" />
+                              Start Silent Watch
+                            </button>
+                          )
+                        )}
+                        <button
+                          type="button"
+                          disabled={!isInlineWatchingSelected}
+                          onClick={() =>
+                            setSilentWatch((prev) =>
+                              prev ? { ...prev, muted: !prev.muted } : prev
+                            )
+                          }
+                          className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold border flex items-center gap-1 disabled:opacity-40 transition ${
+                            !isInlineWatchingSelected || silentWatch?.muted
+                              ? 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
+                              : 'bg-teal-500/20 border-teal-400/45 text-teal-200'
+                          }`}
+                        >
+                          {!isInlineWatchingSelected || silentWatch?.muted ? (
+                            <>
+                              <Volume2 className="w-3 h-3" />
+                              Unmute
+                            </>
+                          ) : (
+                            <>
+                              <VolumeX className="w-3 h-3" />
+                              Mute
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="relative aspect-video max-h-60 w-full bg-[#07090E] flex items-center justify-center">
+                      <video
+                        ref={inspectorVideoRef}
+                        autoPlay
+                        playsInline
+                        muted={isInlineWatchingSelected ? Boolean(silentWatch?.muted) : true}
+                        className="w-full h-full object-cover"
+                      />
+                      {(!isInlineWatchingSelected || !silentWatch?.stream) && (
+                        <div className="absolute inset-0 p-4 flex flex-col items-center justify-center text-center space-y-1.5 bg-[#07090E]/85">
+                          <VideoOff className="w-6 h-6 text-slate-500" />
+                          <div className="text-xs font-semibold text-slate-200">
+                            {!isInspectorUserOnline
+                              ? 'User is currently offline'
+                              : isInlineWatchingSelected
+                                ? inspectorHardwareLive
+                                  ? 'Establishing silent WebRTC feed...'
+                                  : 'No Hardware Camera — Streaming Live Telemetry'
+                                : 'Click Start Silent Watch to view live stream'}
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            State:{' '}
+                            <span className="text-cyan-300">
+                              {(STATUS_BADGES[liveState?.status] || STATUS_BADGES.lobby).label}
+                            </span>
+                            {liveState?.roomId
+                              ? ` · Room ${liveState.roomId}`
+                              : ' · Not in an active room'}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Silent Dual-Feed WebRTC Observer Monitor (optional 2-peer view in active human rooms) */}
                   {observingRoomId && observingRoomId === liveState?.roomId && (
                     <div className="rounded-xl border border-emerald-500/30 bg-slate-900/90 p-3 space-y-3">
                       <div className="flex items-center justify-between text-xs">
@@ -2301,7 +2567,7 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
         </div>
       )}
       <SilentWatchModal
-        watch={silentWatch}
+        watch={silentWatch?.mode === 'modal' ? silentWatch : null}
         onClose={() => stopSilentWatch(true)}
         onToggleMute={() =>
           setSilentWatch((prev) => (prev ? { ...prev, muted: !prev.muted } : prev))
