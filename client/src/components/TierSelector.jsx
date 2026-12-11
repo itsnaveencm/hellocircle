@@ -1,10 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  Camera,
   Check,
   ExternalLink,
+  Eye,
+  EyeOff,
   Gamepad2,
   Globe,
   Heart,
+  Lock,
   MessageSquareHeart,
   Plus,
   RefreshCw,
@@ -13,6 +17,7 @@ import {
   Sparkles,
   Users,
   Video,
+  VideoOff,
   Volume2,
 } from 'lucide-react';
 import {
@@ -50,6 +55,9 @@ export default function TierSelector({
   onToggleSound,
   textOnlyMode,
   onToggleTextOnly,
+  lobbyMediaStream = null,
+  cameraStatus = 'idle',
+  onRetryCamera,
   isTelegram = false,
   startParamInfo = null,
   onShareInvite,
@@ -57,6 +65,23 @@ export default function TierSelector({
 }) {
   const [customTag, setCustomTag] = useState('');
   const [inviteCopied, setInviteCopied] = useState(false);
+  const [showCameraPreview, setShowCameraPreview] = useState(true);
+  const previewVideoRef = useRef(null);
+
+  const hasLiveVideoTrack = Boolean(
+    lobbyMediaStream?.getVideoTracks?.().some((t) => t.readyState === 'live')
+  );
+
+  useEffect(() => {
+    const el = previewVideoRef.current;
+    if (!el) return;
+    if (showCameraPreview && lobbyMediaStream && hasLiveVideoTrack) {
+      el.srcObject = lobbyMediaStream;
+      el.play?.().catch(() => {});
+    } else {
+      el.srcObject = null;
+    }
+  }, [lobbyMediaStream, showCameraPreview, hasLiveVideoTrack]);
 
   async function handleInviteClick() {
     const result = await onShareInvite?.();
@@ -369,6 +394,48 @@ export default function TierSelector({
             >
               {textOnlyMode ? 'Text-Only Mode: ON' : 'Video + Text Ready'}
             </button>
+
+            {!isTelegram && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!hasLiveVideoTrack && cameraStatus === 'denied') {
+                    onRetryCamera?.();
+                  } else {
+                    setShowCameraPreview((prev) => !prev);
+                  }
+                }}
+                className={`rounded-full border px-3 py-1.5 text-xs font-medium flex items-center gap-1.5 transition ${
+                  hasLiveVideoTrack
+                    ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-100 hover:bg-emerald-500/25'
+                    : cameraStatus === 'denied'
+                      ? 'border-amber-400/45 bg-amber-500/15 text-amber-100 hover:bg-amber-500/25'
+                      : 'border-white/10 bg-white/[0.04] text-slate-300 hover:text-white'
+                }`}
+              >
+                {hasLiveVideoTrack ? (
+                  showCameraPreview ? (
+                    <Eye className="w-3.5 h-3.5 text-emerald-300" />
+                  ) : (
+                    <EyeOff className="w-3.5 h-3.5 text-emerald-300" />
+                  )
+                ) : cameraStatus === 'denied' ? (
+                  <VideoOff className="w-3.5 h-3.5 text-amber-300" />
+                ) : (
+                  <Camera className="w-3.5 h-3.5 text-cyan-300" />
+                )}
+                <span>
+                  {hasLiveVideoTrack
+                    ? showCameraPreview
+                      ? 'Your Camera Preview (Private until matched)'
+                      : 'Show Camera Preview (Private)'
+                    : cameraStatus === 'denied'
+                      ? 'Camera Blocked — Retry'
+                      : 'Initializing Camera...'}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => onToggleAutoReconnect?.(!autoReconnect)}
@@ -395,6 +462,80 @@ export default function TierSelector({
             </button>
           </div>
         </div>
+
+        {!isTelegram && showCameraPreview && (
+          <div className="mt-4 pt-4 border-t border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="relative w-32 h-20 rounded-xl overflow-hidden bg-[#07090E] border border-white/15 shrink-0 flex items-center justify-center">
+                {hasLiveVideoTrack ? (
+                  <video
+                    ref={previewVideoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className="w-full h-full object-cover scale-x-[-1]"
+                  />
+                ) : (
+                  <div className="flex flex-col items-center justify-center text-slate-500 gap-1">
+                    <VideoOff className="w-4 h-4" />
+                    <span className="text-[10px]">
+                      {cameraStatus === 'denied' ? 'Permission Off' : 'Standby'}
+                    </span>
+                  </div>
+                )}
+                <span className="absolute bottom-1 left-1 inline-flex items-center gap-1 rounded-md bg-black/75 border border-white/10 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-200">
+                  <Lock className="w-2.5 h-2.5 text-emerald-300" />
+                  Private
+                </span>
+              </div>
+
+              <div className="space-y-1 min-w-0">
+                <div className="text-xs font-semibold text-white flex items-center gap-2 flex-wrap">
+                  <span>Your Camera Preview (Private until matched)</span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold border ${
+                      hasLiveVideoTrack
+                        ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
+                        : cameraStatus === 'denied'
+                          ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
+                          : 'bg-white/5 border-white/10 text-slate-300'
+                    }`}
+                  >
+                    {hasLiveVideoTrack
+                      ? 'Hardware Ready'
+                      : cameraStatus === 'denied'
+                        ? 'Access Needed'
+                        : 'Requesting...'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  {hasLiveVideoTrack
+                    ? 'Camera and mic are initialized for safety readiness. Matched strangers only see your video inside an active room when your public camera is turned on.'
+                    : 'Allow camera and microphone permissions to preview your video and verify device readiness before matching.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {!hasLiveVideoTrack && (
+                <button
+                  type="button"
+                  onClick={() => onRetryCamera?.()}
+                  className="rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 px-3 py-1.5 text-xs font-semibold text-cyan-100 transition"
+                >
+                  Enable Camera &amp; Mic
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowCameraPreview(false)}
+                className="rounded-xl border border-white/10 bg-white/[0.04] hover:bg-white/10 px-3 py-1.5 text-xs font-medium text-slate-300 transition"
+              >
+                Hide Preview
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Mode Launch Cards */}

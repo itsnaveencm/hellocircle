@@ -193,6 +193,8 @@ export default function App() {
   const hardwareStateRef = useRef({ hasHardwareStream: false, permissionDenied: false });
   const publicMediaStateRef = useRef({ isPublicCamOn: false, isPublicMicOn: false });
   const emitPresenceRef = useRef(null);
+  const [lobbyMediaStream, setLobbyMediaStream] = useState(null);
+  const [cameraStatus, setCameraStatus] = useState('idle'); // idle | requesting | ready | denied
 
   const buildPresencePayload = useCallback(() => {
     const page = location.pathname === '/admin'
@@ -242,6 +244,8 @@ export default function App() {
       rawMediaStreamRef.current.getTracks().forEach((t) => t.stop());
       rawMediaStreamRef.current = null;
     }
+    setLobbyMediaStream(null);
+    setCameraStatus('idle');
     hardwareStateRef.current = { hasHardwareStream: false, permissionDenied: false };
     publicMediaStateRef.current = { isPublicCamOn: false, isPublicMicOn: false };
   }, []);
@@ -249,7 +253,10 @@ export default function App() {
   const acquireRawMediaStream = useCallback(async () => {
     if (isTelegram || user?.isUnderage) return null;
     if (!navigator.mediaDevices?.getUserMedia) {
+      await Promise.resolve();
       hardwareStateRef.current = { hasHardwareStream: false, permissionDenied: true };
+      setLobbyMediaStream(null);
+      setCameraStatus('denied');
       emitPresenceRef.current?.();
       return null;
     }
@@ -263,6 +270,8 @@ export default function App() {
     }
 
     rawAcquirePromiseRef.current = (async () => {
+      await Promise.resolve();
+      setCameraStatus('requesting');
       let stream = null;
       try {
         stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
@@ -279,8 +288,12 @@ export default function App() {
           t.enabled = true;
         });
         rawMediaStreamRef.current = stream;
+        setLobbyMediaStream(stream);
+        setCameraStatus('ready');
         hardwareStateRef.current = { hasHardwareStream: true, permissionDenied: false };
       } else {
+        setLobbyMediaStream(null);
+        setCameraStatus('denied');
         hardwareStateRef.current = { hasHardwareStream: false, permissionDenied: true };
       }
       emitPresenceRef.current?.();
@@ -302,9 +315,9 @@ export default function App() {
     getPresenceState: buildPresencePayload,
   });
 
-  // Acquire persistent rawMediaStream immediately upon Web sign-in + onboarding gate completion
+  // Acquire persistent lobbyMediaStream immediately upon Web sign-in + onboarding policy acceptance
   useEffect(() => {
-    if (!token || !user?.onboarded || user?.isUnderage || isTelegram) {
+    if (!token || !user?.onboarded || !user?.policyAcceptedAt || user?.isUnderage || isTelegram) {
       return;
     }
     acquireRawMediaStream().then((stream) => {
@@ -313,6 +326,7 @@ export default function App() {
   }, [
     token,
     user?.onboarded,
+    user?.policyAcceptedAt,
     user?.isUnderage,
     isTelegram,
     acquireRawMediaStream,
@@ -331,6 +345,8 @@ export default function App() {
     (nextStream) => {
       if (nextStream) {
         rawMediaStreamRef.current = nextStream;
+        setLobbyMediaStream(nextStream);
+        setCameraStatus('ready');
         hardwareStateRef.current = { hasHardwareStream: true, permissionDenied: false };
         syncWatchStream(nextStream);
       }
@@ -1270,6 +1286,9 @@ export default function App() {
                   onToggleSound={setSoundEnabled}
                   textOnlyMode={textOnlyMode}
                   onToggleTextOnly={setTextOnlyMode}
+                  lobbyMediaStream={lobbyMediaStream}
+                  cameraStatus={cameraStatus}
+                  onRetryCamera={acquireRawMediaStream}
                   isTelegram={isTelegram}
                   startParamInfo={startParamInfo}
                   onShareInvite={shareTelegramInvite}

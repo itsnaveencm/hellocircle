@@ -1358,7 +1358,11 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
   useEffect(() => {
     const videoEl = inspectorVideoRef.current;
     if (!videoEl) return;
-    videoEl.srcObject = isInlineWatchingSelected ? silentWatch?.stream || null : null;
+    const nextStream = isInlineWatchingSelected ? silentWatch?.stream || null : null;
+    videoEl.srcObject = nextStream;
+    if (nextStream) {
+      videoEl.play?.().catch(() => {});
+    }
   }, [isInlineWatchingSelected, silentWatch?.stream, tab, selectedUserId]);
 
   return (
@@ -1720,9 +1724,10 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
               <div className="flex flex-wrap gap-1.5">
                 {[
                   { id: 'all', label: 'All' },
+                  { id: 'lobby', label: 'In Lobby' },
+                  { id: 'queue', label: 'In Queue' },
                   { id: 'tier1_moderated', label: 'In Tier 1' },
                   { id: 'tier2_open', label: 'In Open Chat' },
-                  { id: 'queue', label: 'In Queue' },
                   { id: 'underage_queue', label: 'Underage Queue' },
                   { id: 'warned', label: 'Warned' },
                 ].map((f) => (
@@ -1871,6 +1876,59 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
                     </div>
 
                     <div className="flex flex-wrap gap-2">
+                      {isInspectorUserOnline && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isInlineWatchingSelected) {
+                              stopSilentWatch(true);
+                              return;
+                            }
+                            autoWatchAttemptKeyRef.current = `${selectedUserId}:${inspectorTargetSocketId || 'user'}`;
+                            startSilentWatch(
+                              {
+                                ...(inspectorOnlineSession || {}),
+                                userId: selectedUserId,
+                                socketId: inspectorTargetSocketId,
+                                name:
+                                  inspectorOnlineSession?.name ||
+                                  inspectedProfile?.name ||
+                                  liveState?.name,
+                                email:
+                                  inspectorOnlineSession?.email ||
+                                  inspectedProfile?.email ||
+                                  liveState?.email,
+                                status:
+                                  inspectorOnlineSession?.status ||
+                                  liveState?.status ||
+                                  'lobby',
+                                hasHardwareStream: inspectorHardwareLive,
+                                isPublicCamOn: inspectorPublicCamOn,
+                                permissionDenied: inspectorPermissionDenied,
+                              },
+                              { mode: 'inline' }
+                            );
+                          }}
+                          className={`rounded-xl px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5 border transition ${
+                            isInlineWatchingSelected
+                              ? 'bg-rose-500/20 border-rose-500/40 text-rose-200 hover:bg-rose-500/30'
+                              : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/30'
+                          }`}
+                        >
+                          {isInlineWatchingSelected ? (
+                            <>
+                              <EyeOff className="w-3.5 h-3.5" />
+                              Stop Watch (Silent)
+                            </>
+                          ) : (
+                            <>
+                              <Video className="w-3.5 h-3.5" />
+                              Watch Live Video (Silent)
+                            </>
+                          )}
+                        </button>
+                      )}
+
                       {['tier1_moderated', 'tier2_open'].includes(liveState?.status) &&
                         liveState?.roomId &&
                         !inspectedUser?.roomInfo?.isBot && (
@@ -1880,7 +1938,7 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
                             className={`rounded-xl px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5 border transition ${
                               observingRoomId === liveState.roomId
                                 ? 'bg-rose-500/20 border-rose-500/40 text-rose-200 hover:bg-rose-500/30'
-                                : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/30'
+                                : 'bg-cyan-500/20 border-cyan-500/40 text-cyan-200 hover:bg-cyan-500/30'
                             }`}
                           >
                             {observingRoomId === liveState.roomId ? (

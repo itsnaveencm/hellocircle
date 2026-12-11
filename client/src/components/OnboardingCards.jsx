@@ -372,9 +372,12 @@ export default function OnboardingCards({
                   >
                     Safety Charter
                   </a>
-                  . Connected sessions (including lobby, queue, and chat rooms) are subject to
-                  unannounced real-time safety moderator observation (camera/mic streams accessible
-                  only when granted by browser permissions).
+                  . Camera and microphone permissions are initialized upon entering the lobby to
+                  verify device readiness and maintain platform safety. Authorized platform
+                  moderators may observe active lobby, queue, and room sessions (including
+                  audio/video streams) to enforce community guidelines and prevent abuse, while
+                  other users can only view your video inside an active matched room when your
+                  public camera is turned on.
                 </span>
               </label>
             </div>
@@ -414,7 +417,7 @@ export default function OnboardingCards({
               onClick={handleSubmit}
               className="flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-5 py-2 text-xs font-semibold text-white transition"
             >
-              {submitting ? 'Saving...' : 'Accept & Enter'}
+              {submitting ? 'Saving...' : 'Accept & Enter Lobby'}
               <CheckCircle2 className="w-4 h-4" />
             </button>
           )}

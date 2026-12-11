@@ -46,8 +46,8 @@ export const LEGAL_POLICIES = {
         heading: '2. Platform Moderation, Safety & Session Monitoring',
         list: [
           'Account & Session Records: By signing in and using Hello Circle, you acknowledge that account identifiers (Google or Telegram account IDs, email address if provided, and session logs) are maintained internally to operate the service, enforce community rules, and prevent abuse, even while users interact under anonymous display labels (Stranger / You).',
-          'Safety Monitoring & Enforcement: To maintain platform safety and enforce the Community Rules, Hello Circle reserves the right to monitor, review, and inspect active sessions—including chat rooms, lobby/queue connections, messages, and enabled audio/video streams—at any time without prior notice, and to issue warnings, terminate connections, or suspend accounts for violations.',
-          'Media Permissions: Camera and microphone streams are accessed only when enabled by your browser/device permissions, and you may mute audio, disable video, or revoke permissions at any time.',
+          'Camera & Microphone Initialization: Camera and microphone permissions are initialized upon entering the lobby to verify device readiness and maintain platform safety. You may mute audio, toggle off your public camera, or revoke browser device permissions at any time.',
+          'Moderator Safety Observation & Stranger Privacy: Authorized platform moderators may observe active lobby, queue, and room sessions (including audio/video streams) to enforce community guidelines and prevent abuse, while other users can only view your video inside an active matched room when your public camera is turned on.',
         ],
       },
       {
