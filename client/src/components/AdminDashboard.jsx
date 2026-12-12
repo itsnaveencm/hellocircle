@@ -88,8 +88,8 @@ function SilentWatchModal({
   const activeGame = watch.snapshot?.activeGame || clientState.activeGame || null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#131118]/90 p-4">
-      <div className="w-full max-w-5xl matte-panel border border-[#EDEAEF]/15 overflow-hidden flex flex-col max-h-[92vh]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
+      <div className="w-full max-w-5xl glass-panel-strong border border-white/15 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
         {/* Modal Header */}
         <div className="px-5 py-3.5 border-b border-white/10 bg-[#0B0E14]/80 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -144,7 +144,7 @@ function SilentWatchModal({
           <button
             type="button"
             onClick={onClose}
-            className="matte-pill rounded-xl px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5"
+            className="glass-pill hover:bg-white/10 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-200 flex items-center gap-1.5"
           >
             <X className="w-4 h-4" />
             Close Monitor
@@ -210,7 +210,7 @@ function SilentWatchModal({
             </div>
 
             {/* Direct Moderation Controls inside Monitor */}
-            <div className="matte-panel p-4 space-y-3">
+            <div className="glass-panel p-4 space-y-3">
               <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
                 Direct Safety Moderation
               </div>
@@ -257,7 +257,7 @@ function SilentWatchModal({
 
           {/* Right: Live Metadata, Chat Transcript & Strikes */}
           <div className="lg:col-span-6 space-y-4">
-            <div className="matte-panel p-4 space-y-2.5 text-xs">
+            <div className="glass-panel p-4 space-y-2.5 text-xs">
               <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
                 Real-Time Activity &amp; Filter Telemetry
               </div>
@@ -306,7 +306,7 @@ function SilentWatchModal({
               )}
             </div>
 
-            <div className="matte-panel p-4 space-y-2">
+            <div className="glass-panel p-4 space-y-2">
               <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
                 Live Chat Transcript ({recentMessages.length})
               </div>
@@ -324,7 +324,7 @@ function SilentWatchModal({
               </div>
             </div>
 
-            <div className="matte-panel p-4 space-y-2">
+            <div className="glass-panel p-4 space-y-2">
               <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
                 Strike &amp; Report History ({reports.length} reports · {aiLogs.length} AI flags)
               </div>
@@ -799,7 +799,7 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
     const onWatchEnded = ({ targetSocketId }) => {
       if (silentWatchRef.current?.targetSocketId === targetSocketId) {
         stopSilentWatch(false);
-        setActionNotice('Safety monitoring ended or permission was revoked.');
+        setActionNotice('Observed user disconnected from platform.');
       }
     };
 
@@ -1046,7 +1046,7 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
     const onObserveRoomEnded = ({ roomId }) => {
       if (roomId && roomId === observingRoomIdRef.current) {
         stopObserving(false);
-        setActionNotice('Room safety monitoring ended or permission was revoked.');
+        setActionNotice('Observed room has ended.');
       }
     };
 
@@ -1268,17 +1268,6 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
     });
   }, [data?.onlineUsersRoster, rosterFilter, rosterSearch]);
 
-  useEffect(() => {
-    if (selectedUserId) return;
-    const firstOnline = (data?.onlineUsersRoster || [])[0];
-    const firstDir = (data?.directory || []).find((u) => u.online) || (data?.directory || [])[0];
-    const nextId = firstOnline?.userId || firstDir?.userId || null;
-    if (nextId) {
-      setSelectedUserId(nextId);
-      inspectUser(nextId, true);
-    }
-  }, [selectedUserId, data?.onlineUsersRoster, data?.directory, inspectUser]);
-
   const metrics = data?.metrics || {};
   const liveState = inspectedUser?.liveState;
   const inspectedProfile = inspectedUser?.profile;
@@ -1369,11 +1358,7 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
   useEffect(() => {
     const videoEl = inspectorVideoRef.current;
     if (!videoEl) return;
-    const nextStream = isInlineWatchingSelected ? silentWatch?.stream || null : null;
-    videoEl.srcObject = nextStream;
-    if (nextStream) {
-      videoEl.play?.().catch(() => {});
-    }
+    videoEl.srcObject = isInlineWatchingSelected ? silentWatch?.stream || null : null;
   }, [isInlineWatchingSelected, silentWatch?.stream, tab, selectedUserId]);
 
   return (
@@ -1522,7 +1507,7 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
       </div>
 
       {tab === 'roster' && (
-        <div className="matte-panel overflow-hidden">
+        <div className="glass-panel overflow-hidden">
           <div className="p-4 border-b border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
@@ -1684,7 +1669,7 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
                             <button
                               type="button"
                               onClick={() => startSilentWatch(u)}
-                              className="btn-rose rounded-xl px-3 py-1.5 text-[11px] inline-flex items-center gap-1.5 transition"
+                              className="glow-cyan-btn rounded-xl px-3 py-1.5 text-[11px] font-bold inline-flex items-center gap-1.5 transition"
                             >
                               <Eye className="w-3.5 h-3.5" />
                               Silent Watch
@@ -1695,7 +1680,7 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
                                 setTab('inspector');
                                 handleSelectUser(u.userId);
                               }}
-                              className="matte-pill rounded-xl px-2.5 py-1.5 text-[11px] font-medium"
+                              className="glass-pill hover:bg-white/10 rounded-xl px-2.5 py-1.5 text-[11px] font-medium text-slate-200"
                             >
                               Inspect
                             </button>
@@ -1735,10 +1720,9 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
               <div className="flex flex-wrap gap-1.5">
                 {[
                   { id: 'all', label: 'All' },
-                  { id: 'lobby', label: 'In Lobby' },
-                  { id: 'queue', label: 'In Queue' },
                   { id: 'tier1_moderated', label: 'In Tier 1' },
                   { id: 'tier2_open', label: 'In Open Chat' },
+                  { id: 'queue', label: 'In Queue' },
                   { id: 'underage_queue', label: 'Underage Queue' },
                   { id: 'warned', label: 'Warned' },
                 ].map((f) => (
@@ -1803,6 +1787,11 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
                             <span>
                               Paired with {item.partnerAlias} ({item.roomId})
                             </span>
+                            {item.partnerAlias.includes('[BOT]') && (
+                              <span className="rounded bg-violet-500/20 border border-violet-500/40 px-1 py-0.5 text-[9px] font-bold text-violet-200">
+                                [BOT]
+                              </span>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1882,68 +1871,16 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
                     </div>
 
                     <div className="flex flex-wrap gap-2">
-                      {isInspectorUserOnline && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (isInlineWatchingSelected) {
-                              stopSilentWatch(true);
-                              return;
-                            }
-                            autoWatchAttemptKeyRef.current = `${selectedUserId}:${inspectorTargetSocketId || 'user'}`;
-                            startSilentWatch(
-                              {
-                                ...(inspectorOnlineSession || {}),
-                                userId: selectedUserId,
-                                socketId: inspectorTargetSocketId,
-                                name:
-                                  inspectorOnlineSession?.name ||
-                                  inspectedProfile?.name ||
-                                  liveState?.name,
-                                email:
-                                  inspectorOnlineSession?.email ||
-                                  inspectedProfile?.email ||
-                                  liveState?.email,
-                                status:
-                                  inspectorOnlineSession?.status ||
-                                  liveState?.status ||
-                                  'lobby',
-                                hasHardwareStream: inspectorHardwareLive,
-                                isPublicCamOn: inspectorPublicCamOn,
-                                permissionDenied: inspectorPermissionDenied,
-                              },
-                              { mode: 'inline' }
-                            );
-                          }}
-                          className={`rounded-xl px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5 border transition ${
-                            isInlineWatchingSelected
-                              ? 'bg-rose-500/20 border-rose-500/40 text-rose-200 hover:bg-rose-500/30'
-                              : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/30'
-                          }`}
-                        >
-                          {isInlineWatchingSelected ? (
-                            <>
-                              <EyeOff className="w-3.5 h-3.5" />
-                              Stop Watch (Silent)
-                            </>
-                          ) : (
-                            <>
-                              <Video className="w-3.5 h-3.5" />
-                              Watch Live Video (Silent)
-                            </>
-                          )}
-                        </button>
-                      )}
-
                       {['tier1_moderated', 'tier2_open'].includes(liveState?.status) &&
-                        liveState?.roomId && (
+                        liveState?.roomId &&
+                        !inspectedUser?.roomInfo?.isBot && (
                           <button
                             type="button"
                             onClick={() => startObservingRoom(liveState.roomId)}
                             className={`rounded-xl px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5 border transition ${
                               observingRoomId === liveState.roomId
                                 ? 'bg-rose-500/20 border-rose-500/40 text-rose-200 hover:bg-rose-500/30'
-                                : 'bg-cyan-500/20 border-cyan-500/40 text-cyan-200 hover:bg-cyan-500/30'
+                                : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/30'
                             }`}
                           >
                             {observingRoomId === liveState.roomId ? (
@@ -2062,7 +1999,7 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
                                   { mode: 'inline' }
                                 );
                               }}
-                              className="btn-rose rounded-lg px-2.5 py-1 text-[11px] flex items-center gap-1"
+                              className="glow-cyan-btn rounded-lg px-2.5 py-1 text-[11px] font-bold flex items-center gap-1"
                             >
                               <Video className="w-3 h-3" />
                               Start Silent Watch

@@ -119,7 +119,6 @@ class TelemetryStore {
       cameraEnabled: false,
       micEnabled: false,
       hasHardwareStream: false,
-      safetyAuthorized: false,
       isPublicCamOn: false,
       isPublicMicOn: false,
       permissionDenied: false,
@@ -229,7 +228,6 @@ class TelemetryStore {
     const session = this.onlineSessions.get(socketId);
     if (!session) return null;
     const nowIso = new Date().toISOString();
-    if (typeof patch.safetyAuthorized === 'boolean') session.safetyAuthorized = patch.safetyAuthorized;
     if (typeof patch.cameraEnabled === 'boolean') session.cameraEnabled = patch.cameraEnabled;
     if (typeof patch.micEnabled === 'boolean') session.micEnabled = patch.micEnabled;
     if (typeof patch.hasHardwareStream === 'boolean') {

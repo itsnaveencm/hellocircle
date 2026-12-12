@@ -18,29 +18,31 @@ export const INTEREST_OPTIONS = [
 ];
 
 export const AVATAR_COLORS = [
-  '#B87D9B',
-  '#8C7AA9',
-  '#D66868',
-  '#7D9B8F',
-  '#C49A6C',
-  '#7B89A8',
+  '#6366f1',
+  '#10b981',
+  '#f59e0b',
+  '#ec4899',
+  '#06b6d4',
+  '#8b5cf6',
 ];
 
 export const GENDER_OPTIONS = [
   { id: 'man', label: 'Man' },
   { id: 'woman', label: 'Woman' },
-  { id: 'other', label: 'Other' },
+  { id: 'non-binary', label: 'Non-binary' },
+  { id: 'prefer_not_to_say', label: 'Prefer not to say' },
 ];
 
 export const SEEKING_OPTIONS = [
   { id: 'everyone', label: 'Everyone' },
   { id: 'women', label: 'Women' },
   { id: 'men', label: 'Men' },
+  { id: 'non-binary', label: 'Non-binary' },
 ];
 
 export const I18N_RULES = {
   en: {
-    welcomeTitle: 'Welcome to Hello Circle',
+    welcomeTitle: 'Welcome to Kindred Safe Spaces',
     guidelinesTitle: 'Community Safety Charter',
     rules: [
       'Rule 1 — Treat every peer with dignity: harassment, hate speech, and coercion are strictly prohibited.',

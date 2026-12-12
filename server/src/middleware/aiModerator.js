@@ -79,7 +79,7 @@ const CRISIS_RESOURCES = {
 };
 
 function moderateMessage(text, context = {}) {
-  const { roomType = 'open', isUnderage = false, adultUnlocked = false } = context;
+  const { roomType = 'open', isUnderage = false } = context;
   const trimmed = String(text || '').trim();
 
   if (!trimmed) {
@@ -116,11 +116,6 @@ function moderateMessage(text, context = {}) {
     if (rule.category === 'spam_scam' && roomType === 'open' && !isUnderage) {
       const onlyUrl = rule.patterns[1].test(trimmed) && !rule.patterns[0].test(trimmed);
       if (onlyUrl) continue;
-    }
-
-    // When both 18+ users explicitly unlocked 18+ mode, allow consensual adult banter while still blocking abuse/underage/spam
-    if (rule.category === 'nsfw_explicit' && adultUnlocked && !isUnderage && roomType === 'open') {
-      continue;
     }
 
     const hit = rule.patterns.some((pattern) => pattern.test(trimmed));
