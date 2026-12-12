@@ -115,9 +115,9 @@ export default function TierSelector({
       : 'Mic & Cam muted • Text mode ready';
 
   return (
-    <div className="flex-1 min-h-0 w-full max-w-[1440px] mx-auto px-4 py-4 flex flex-col lg:flex-row gap-4 overflow-hidden">
+    <div className="flex-1 min-h-0 w-full max-w-[1440px] mx-auto px-3 sm:px-4 py-2.5 sm:py-4 flex flex-col lg:flex-row gap-3 sm:gap-4 overflow-y-auto lg:overflow-hidden">
       {/* LEFT COLUMN (~55%): Private Self-Preview Card */}
-      <div className="w-full lg:w-[55%] flex-1 min-h-[240px] lg:min-h-0 matte-panel relative overflow-hidden flex items-center justify-center bg-[#1C1924]">
+      <div className="w-full lg:w-[55%] h-[32dvh] min-h-[190px] max-h-[260px] lg:h-auto lg:max-h-none lg:flex-1 shrink-0 matte-panel relative overflow-hidden flex items-center justify-center bg-[#1C1924]">
         {camVisible ? (
           <video
             ref={previewVideoRef}
@@ -178,7 +178,7 @@ export default function TierSelector({
       </div>
 
       {/* RIGHT COLUMN (~45%): Clean Match Launchpad + Concise Tab Guide */}
-      <div className="w-full lg:w-[45%] min-h-0 matte-panel p-5 flex flex-col justify-between gap-4 overflow-hidden">
+      <div className="w-full lg:w-[45%] flex-1 lg:flex-initial min-h-0 matte-panel p-4 sm:p-5 flex flex-col justify-between gap-3 sm:gap-4 lg:overflow-hidden">
         {/* Top Filters Section */}
         <div className="space-y-3.5">
           <div>
@@ -342,12 +342,19 @@ export default function TierSelector({
               </div>
             </div>
 
-            <div className="rounded-xl bg-[#131118] border border-[#EDEAEF]/10 px-3 py-2 flex items-center gap-2.5 text-xs">
-              <Gamepad2 className="w-3.5 h-3.5 text-[#B87D9B] shrink-0" />
-              <div className="truncate">
-                <strong className="text-[#EDEAEF]">Games Tab</strong>
-                <span className="text-[#968FA1]"> — Play Truth or Dare, Hot Seat &amp; 3 more icebreakers together.</span>
+            <div className="rounded-xl bg-[#131118] border border-[#EDEAEF]/10 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Gamepad2 className="w-3.5 h-3.5 text-[#B87D9B] shrink-0" />
+                <div className="truncate">
+                  <strong className="text-[#EDEAEF]">Games Tab</strong>
+                  <span className="text-[#968FA1]"> — Truth or Dare, Hot Seat &amp; 3 more.</span>
+                </div>
               </div>
+              {onPreviewGames && (
+                <button type="button" onClick={onPreviewGames} className="shrink-0 rounded-lg bg-[#262230] hover:bg-[#2e293a] border border-[#B87D9B]/40 px-2.5 py-1 text-[11px] font-semibold text-[#B87D9B]">
+                  Play Solo
+                </button>
+              )}
             </div>
 
             <div className="rounded-xl bg-[#131118] border border-[#EDEAEF]/10 px-3 py-2 flex items-center gap-2.5 text-xs">

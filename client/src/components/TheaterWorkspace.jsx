@@ -47,7 +47,7 @@ export default function TheaterWorkspace({
   safetyAuthorized, safetyAuthorizationRef, onObserverActiveChange,
 }) {
   const partnerCountry = getCountryMeta(roomData?.partner?.country || 'GLOBAL');
-  const [rightTab, setRightTab] = useState('chat'); // 'chat' | 'games'
+  const [rightTab, setRightTab] = useState(roomData?.initialTab || 'chat'); // 'chat' | 'games'
 
   // Chat & room state
   const [messages, setMessages] = useState(() => [
@@ -205,7 +205,7 @@ export default function TheaterWorkspace({
 
   const buildPublicStream = useCallback(
     async (wantVideo, wantAudio) => {
-      if (isTelegram || (!wantVideo && !wantAudio)) {
+      if (!wantVideo && !wantAudio) {
         if (publicStreamRef.current) {
           publicStreamRef.current.getTracks().forEach((t) => t.stop());
           publicStreamRef.current = null;
@@ -333,7 +333,7 @@ export default function TheaterWorkspace({
   }, [socket, roomData.roomId, remoteMuted]);
 
   const initiatePeerConnection = useCallback(async () => {
-    if (!socket || partnerLeft || isTelegram) return;
+    if (!socket || partnerLeft || roomData?.isPractice) return;
     const stream = await buildPublicStream(camEnabledRef.current, micEnabledRef.current);
     const pc = ensurePeerConnection();
 
@@ -369,7 +369,7 @@ export default function TheaterWorkspace({
   }, [roomData.isInitiator, initiatePeerConnection]);
 
   async function toggleTrack(kind) {
-    if (isTelegram || partnerLeft) return;
+    if (partnerLeft) return;
     const wantAudio = kind === 'audio' ? !micEnabled : micEnabled;
     const wantVideo = kind === 'video' ? !camEnabled : camEnabled;
 
@@ -739,12 +739,18 @@ export default function TheaterWorkspace({
     }
   };
 
+  const isPractice = Boolean(roomData?.isPractice);
+
   const handleRequest18Plus = () => {
-    if (!socket || partnerLeft) return;
-    if (adultConsent.status === 'unlocked') {
-      socket.emit('room:adult-consent:relock', { roomId: roomData.roomId });
+    if (isPractice) {
+      const nextStatus = adultConsent.status === 'unlocked' ? 'locked' : 'unlocked';
+      setAdultConsent({ status: nextStatus, requesterId: null, expiresAt: null });
+      setAdultNotice(nextStatus === 'unlocked' ? '18+ Spicy decks unlocked (Solo Preview).' : '18+ mode relocked.');
+      setTimeout(() => setAdultNotice(''), 2500);
       return;
     }
+    if (!socket || partnerLeft) return;
+    if (adultConsent.status === 'unlocked') { socket.emit('room:adult-consent:relock', { roomId: roomData.roomId }); return; }
     if (adultConsent.status === 'pending') return;
     socket.emit('room:adult-consent:request', { roomId: roomData.roomId });
   };
@@ -754,6 +760,19 @@ export default function TheaterWorkspace({
   };
 
   const handleInviteGame = (gameId) => {
+    if (isPractice) {
+      const spicy = adultConsent.status === 'unlocked';
+      const now = Date.now();
+      const base = {
+        truth_or_dare: { type: 'truth_or_dare', round: 1, phase: 'wheel', isMyTurn: true, wheelChoice: 'truth', cardText: spicy ? 'Share your boldest late-night confession.' : 'What is a hobby you secretly love?', mySwapUsed: false },
+        never_have_i_ever: { type: 'never_have_i_ever', round: 1, prompt: spicy ? 'Never have I ever sent a risky text at 2 AM.' : 'Never have I ever stayed up all night talking to someone new.', sharedSecrets: 0, votedUserIds: [], revealed: false, votes: {} },
+        hot_seat: { type: 'hot_seat', isMyHotSeat: true, deadline: now + 60000, questionIndex: 0, questions: spicy ? ['Biggest turn-on?', 'Wildest spontaneous trip?', 'First impression of me?', 'Dealbreaker in dating?', 'Secret fantasy?'] : ['Dream travel spot?', 'Favorite comfort movie?', 'Morning person or night owl?', 'Best meal ever?', 'Hidden talent?'] },
+        would_you_rather: { type: 'would_you_rather', round: 1, chemistryPct: 65, prompt: { question: spicy ? 'Midnight drive or rooftop stargazing?' : 'Always travel by train or always fly?', optionA: spicy ? 'Midnight drive' : 'Scenic train', optionB: spicy ? 'Rooftop stargazing' : 'Direct flight' }, revealed: false, votes: {} },
+        vibe_check: { type: 'vibe_check', deadline: now + 30000, prompt: 'Hold steady eye contact on camera — first to smile loses!', completed: false },
+      };
+      setGame(base[gameId] || base.truth_or_dare);
+      return;
+    }
     socket?.emit('game:invite', { roomId: roomData.roomId, gameId });
   };
 
@@ -763,12 +782,46 @@ export default function TheaterWorkspace({
 
   const handleGameAction = useCallback(
     (action, payload = {}) => {
+      if (isPractice) {
+        setGame((prev) => {
+          if (!prev) return prev;
+          if (prev.type === 'truth_or_dare') {
+            if (action === 'spin' || action === 'swap') {
+              const choice = payload.choice || prev.wheelChoice || 'truth';
+              return { ...prev, phase: 'card', wheelChoice: choice, turnDeadline: Date.now() + 25000, mySwapUsed: action === 'swap' ? true : prev.mySwapUsed, cardText: choice === 'dare' ? 'Do your best 5-second dramatic movie trailer voice!' : 'What is one thing people always misjudge about you?' };
+            }
+            if (action === 'next') return { ...prev, round: (prev.round || 1) + 1, phase: 'wheel', isMyTurn: !prev.isMyTurn };
+          }
+          if (prev.type === 'never_have_i_ever') {
+            if (action === 'vote') return { ...prev, myVote: payload.choice, revealed: true, bothHad: payload.choice === 'have', sharedSecrets: (prev.sharedSecrets || 0) + (payload.choice === 'have' ? 1 : 0), votes: { me: { alias: 'You', choice: payload.choice }, bot: { alias: 'Practice', choice: 'have' } } };
+            if (action === 'next') return { ...prev, round: (prev.round || 1) + 1, myVote: null, revealed: false, votes: {}, prompt: 'Never have I ever laughed at the worst possible moment.' };
+          }
+          if (prev.type === 'hot_seat') {
+            if (action === 'next_question') {
+              const nextIdx = (prev.questionIndex || 0) + 1;
+              return nextIdx >= (prev.questions?.length || 5) ? { ...prev, finished: true } : { ...prev, questionIndex: nextIdx };
+            }
+            if (action === 'next_round') return { ...prev, finished: false, isMyHotSeat: !prev.isMyHotSeat, deadline: Date.now() + 60000, questionIndex: 0 };
+          }
+          if (prev.type === 'would_you_rather') {
+            if (action === 'vote') return { ...prev, myVote: payload.choice, revealed: true, matched: true, chemistryPct: Math.min(100, (prev.chemistryPct || 65) + 15), votes: { me: { alias: 'You', choice: payload.choice }, bot: { alias: 'Practice', choice: payload.choice } } };
+            if (action === 'next') return { ...prev, round: (prev.round || 1) + 1, myVote: null, revealed: false, votes: {}, prompt: { question: 'Coffee date at sunrise or street food at midnight?', optionA: 'Sunrise coffee', optionB: 'Midnight street food' } };
+          }
+          if (prev.type === 'vibe_check') {
+            if (action === 'smile' || action === 'complete') return { ...prev, completed: true, smiledById: action === 'smile' ? user.id : null, smiledByAlias: 'You', smiledElapsedMs: 6400 };
+            if (action === 'next') return { ...prev, completed: false, deadline: Date.now() + 30000, smiledById: null };
+          }
+          return prev;
+        });
+        return;
+      }
       socket?.emit('game:action', { roomId: roomData.roomId, action, payload });
     },
-    [socket, roomData.roomId]
+    [isPractice, socket, roomData.roomId, user.id]
   );
 
   const handleEndGame = () => {
+    if (isPractice) { setGame(null); return; }
     socket?.emit('game:end', { roomId: roomData.roomId });
   };
 
@@ -843,7 +896,7 @@ export default function TheaterWorkspace({
     <div className="flex flex-col gap-1.5">
       <button
         type="button"
-        disabled={isTelegram || partnerLeft}
+        disabled={partnerLeft}
         onClick={() => toggleTrack('audio')}
         title={micEnabled ? 'Mute mic' : 'Unmute mic'}
         className={`${compact ? 'h-7 w-7' : 'h-9 w-9'} rounded-full border flex items-center justify-center transition disabled:opacity-40 ${
@@ -860,7 +913,7 @@ export default function TheaterWorkspace({
       </button>
       <button
         type="button"
-        disabled={isTelegram || partnerLeft}
+        disabled={partnerLeft}
         onClick={() => toggleTrack('video')}
         title={camEnabled ? 'Turn camera off' : 'Turn camera on'}
         className={`${compact ? 'h-7 w-7' : 'h-9 w-9'} rounded-full border flex items-center justify-center transition disabled:opacity-40 ${

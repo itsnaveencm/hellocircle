@@ -226,7 +226,7 @@ export default function App() {
   }, [setSafetyPermission]);
 
   const acquireRawMediaStream = useCallback(async () => {
-    if (isTelegram || user?.isUnderage) return null;
+    if (user?.isUnderage) return null;
     if (!navigator.mediaDevices?.getUserMedia) {
       await Promise.resolve();
       hardwareStateRef.current = { hasHardwareStream: false, permissionDenied: true };
@@ -715,6 +715,18 @@ export default function App() {
     };
   }
 
+  function handlePreviewGames() {
+    setRoomData({
+      roomId: 'practice_' + Date.now(),
+      roomType: 'open',
+      isPractice: true,
+      isInitiator: false,
+      initialTab: 'games',
+      partner: { id: 'practice_partner', alias: 'Practice Mode', country: 'GLOBAL', avatarColor: '#B87D9B', textOnly: true },
+      adultConsent: { status: 'locked', requesterId: null, expiresAt: null },
+    });
+  }
+
   function handleStartMatch() {
     if (!socket) return;
     setMatchError('');
@@ -930,18 +942,6 @@ export default function App() {
           )}
         </div>
       )}
-
-      {!user.isUnderage && !isTelegram && (
-        <section aria-label="Session media controls" className="shrink-0 flex flex-wrap items-center gap-2 px-4 py-2 border-b border-white/10 text-xs">
-          <button type="button" onClick={() => safetyAuthorized ? setSafetyPermission(false) : (rawMediaStreamRef.current ? setSafetyPermission(true) : acquireRawMediaStream())} aria-pressed={safetyAuthorized} className="rounded border border-white/20 px-3 py-1">
-            {safetyAuthorized ? 'Revoke safety monitoring permission' : 'Enable live media / safety monitoring'}
-          </button>
-          <span>Safety monitoring permission: {safetyAuthorized ? 'Authorized' : 'Not authorized'}</span>
-          {(watchActive || observerActive) && <strong role="status" className="text-amber-300">● Safety Monitor Active</strong>}
-          <button type="button" onClick={stopRawMediaStream} className="rounded border border-rose-400 px-3 py-1">Release Camera Hardware (camera &amp; mic)</button>
-          <span>Enabling camera or microphone enables safety monitoring by default; permission can be revoked separately.</span>
-        </section>
-      )}
       <main className={isAdminRoute ? 'flex-1' : 'flex-1 min-h-0 flex flex-col overflow-hidden'}>
         <Routes>
           <Route
@@ -1002,6 +1002,7 @@ export default function App() {
                   lobbyMicOn={lobbyMicOn}
                   onToggleLobbyCam={handleToggleLobbyCam}
                   onToggleLobbyMic={handleToggleLobbyMic}
+                  onPreviewGames={handlePreviewGames}
                 />
               )
             }
