@@ -3,7 +3,7 @@ import { Flag, X, ShieldAlert } from 'lucide-react';
 
 const REPORT_CATEGORIES = [
   { id: 'harassment', label: 'Harassment or Bullying' },
-  { id: 'nsfw_explicit', label: 'Inappropriate / Explicit Content' },
+  { id: 'nsfw_explicit', label: 'Non-Consensual / Explicit Content' },
   { id: 'underage_safety', label: 'Minor Safety Concern' },
   { id: 'self_harm_concern', label: 'Self-Harm / Crisis Concern' },
   { id: 'spam_scam', label: 'Spam, Phishing, or Scam' },
@@ -42,17 +42,20 @@ export default function ReportModal({
         },
         body: JSON.stringify({
           reportedUserId: partner?.userId || null,
-          reportedAlias: 'Stranger',
+          reportedAlias: 'Partner',
           roomId,
           roomType,
           category,
           details,
           blockUser,
-          transcriptSnippet: recentMessages.slice(-8).map((m) => ({
-            senderAlias: m.senderId === partner?.userId ? 'Stranger' : 'You',
-            text: m.text,
-            timestamp: m.timestamp,
-          })),
+          transcriptSnippet: recentMessages
+            .filter((m) => !m.isSystem && !m.system)
+            .slice(-8)
+            .map((m) => ({
+              senderAlias: m.senderId === partner?.userId || m.senderSocketId === partner?.socketId ? 'Partner' : 'You',
+              text: m.text,
+              timestamp: m.timestamp,
+            })),
         }),
       });
       const data = await res.json();
@@ -68,40 +71,43 @@ export default function ReportModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4">
-      <div className="w-full max-w-md glass-panel-strong p-6 shadow-2xl">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2 text-rose-400">
-            <Flag className="w-5 h-5" />
-            <h3 className="text-base font-bold text-white">Report Safety Concern</h3>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#000000]/90 p-4">
+      <div className="w-full max-w-md bg-[#0C0B10] border border-[#1E1B29] rounded-[6px] p-5">
+        <div className="flex items-center justify-between pb-3 mb-4 border-b border-[#1E1B29]">
+          <div className="flex items-center gap-2 text-[#F43F5E]">
+            <Flag className="w-4 h-4" />
+            <h3 className="text-xs font-mono uppercase tracking-wider font-bold text-[#F4F4F5]">
+              REPORT SAFETY CONCERN
+            </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+            className="rounded-[4px] border border-[#1E1B29] bg-[#000000] p-1 text-[#8E8A9E] hover:text-[#F4F4F5] transition-colors duration-[120ms]"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="rounded-xl bg-slate-950 border border-slate-800 px-3.5 py-2.5 text-xs text-slate-300 flex items-center gap-2">
-            <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+        <form onSubmit={handleSubmit} className="space-y-3.5">
+          <div className="rounded-[4px] bg-[#000000] border border-[#1E1B29] px-3 py-2.5 text-xs text-[#8E8A9E] flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4 text-[#C084FC] shrink-0" />
             <span>
-              Reporting <strong className="text-white">Stranger</strong>{' '}
-              for immediate trust &amp; safety review.
+              Reporting <strong className="text-[#F4F4F5]">Partner</strong> for immediate safety review and session disconnect.
             </span>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">Category</label>
+            <label className="block text-[11px] font-mono uppercase tracking-wider text-[#8E8A9E] mb-1.5">
+              Category
+            </label>
             <select
               value={category}
               onChange={(e) => setCategory(e.target.value)}
-              className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
+              className="w-full rounded-[4px] bg-[#000000] border border-[#1E1B29] px-3 py-2 text-xs text-[#F4F4F5] focus:outline-none focus:border-[#C084FC]"
             >
               {REPORT_CATEGORIES.map((item) => (
-                <option key={item.id} value={item.id}>
+                <option key={item.id} value={item.id} className="bg-[#0C0B10] text-[#F4F4F5]">
                   {item.label}
                 </option>
               ))}
@@ -109,46 +115,46 @@ export default function ReportModal({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">
-              Context / Details
+            <label className="block text-[11px] font-mono uppercase tracking-wider text-[#8E8A9E] mb-1.5">
+              Details
             </label>
             <textarea
               rows={3}
               value={details}
               onChange={(e) => setDetails(e.target.value)}
-              placeholder="Describe what happened so our moderation team can take action..."
-              className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
+              placeholder="Briefly describe what happened..."
+              className="w-full rounded-[4px] bg-[#000000] border border-[#1E1B29] px-3 py-2 text-xs text-[#F4F4F5] placeholder:text-[#8E8A9E] focus:outline-none focus:border-[#C084FC]"
             />
           </div>
 
-          <label className="flex items-center gap-2.5 cursor-pointer text-xs text-slate-300">
+          <label className="flex items-center gap-2.5 cursor-pointer text-xs text-[#F4F4F5]">
             <input
               type="checkbox"
               checked={blockUser}
               onChange={(e) => setBlockUser(e.target.checked)}
-              className="rounded border-slate-700 bg-slate-950 text-indigo-500"
+              className="rounded-[4px] border-[#1E1B29] bg-[#000000] accent-[#C084FC]"
             />
-            Block this peer from future matchmaking
+            Block future matches with this user
           </label>
 
           {error && (
-            <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-xs text-rose-300">
+            <div className="rounded-[4px] bg-[#F43F5E]/15 border border-[#F43F5E] px-3 py-2 text-xs text-[#F4F4F5]">
               {error}
             </div>
           )}
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex justify-end gap-2 pt-2 border-t border-[#1E1B29]">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
+              className="rounded-[4px] border border-[#1E1B29] bg-[#000000] hover:border-[#C084FC] px-3.5 py-2 text-xs font-mono text-[#8E8A9E] hover:text-[#F4F4F5] transition-colors duration-[120ms]"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 px-4 py-2 text-xs font-semibold text-white"
+              className="rounded-[4px] bg-[#F43F5E] hover:opacity-90 disabled:opacity-50 px-4 py-2 text-xs font-mono font-bold text-[#000000] active:translate-y-px transition-all duration-[120ms]"
             >
               {submitting ? 'Submitting...' : 'Submit Report'}
             </button>

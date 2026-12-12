@@ -1,111 +1,96 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  ShieldCheck,
-  Sparkles,
-  UserCheck,
-  Lock,
+  AlertTriangle,
   ArrowLeft,
   ExternalLink,
   Loader2,
+  Lock,
   Send,
+  ShieldCheck,
 } from 'lucide-react';
+import {
+  fetchSupabaseUser,
+  hydrateSupabaseProfile,
+  isSupabaseConfigured,
+  signInWithSupabaseGoogle,
+  signInWithSupabasePassword,
+  signUpWithSupabasePassword,
+} from '../utils/supabaseClient';
 
 export const LEGAL_POLICIES = {
   privacy: {
-    title: 'Privacy Policy',
-    subtitle: 'Account Identity, Public Anonymity, Real-Time Safety Observation & Browser Controls',
+    title: 'Ephemeral Privacy Policy',
+    subtitle: 'Zero-Log RAM Sessions & Minimal Account Data',
     sections: [
       {
-        heading: '1. Account & Identity Data',
-        body: 'When signing in via Google OAuth (GOOGLE_CLIENT_ID) or Telegram Mini App (initData verified via HMAC-SHA256), Hello Circle collects and stores account identifiers (such as g_<id> or tg_<id>, email address if provided, and profile metadata including age-tier status, language, optional country flag, seeking preferences, policyAcceptedAt timestamp, Good Vibes karma, and trust score) on the server for authentication, rate limiting, abuse prevention, and /admin safety moderation.',
+        heading: '1. Community & Mode Rules',
+        body: 'Normal Chat is for friendly video/text conversations and mini-games with zero harassment, spam, hate speech, nudity, or explicit content. Fling 18+ is strictly for consenting adults 18+ with zero underage access or non-consensual behavior. Recording, screenshotting, or restreaming another user without consent is strictly prohibited across all modes.',
       },
       {
-        heading: '2. Public Anonymity vs. Internal Accountability',
-        body: 'While users appear to each other as anonymous (Stranger / You) with optional country flag and shared interest tags, technical session identifiers and server-side account records remain linked internally for trust, safety, and policy enforcement. Real-time typing indicators and message translation requests are processed transiently; personal contact details (emails/phones) are redacted in moderated rooms, and flagged text/media excerpts, Rule 6 reports, and moderation audit records are retained for Trust & Safety review.',
+        heading: '2. Ephemeral Privacy & Data We Collect',
+        body: 'Account email/ID + age flag + acceptance timestamp only; zero chat or session history saved after exit. Every message, game round, and live session log lives strictly in temporary RAM and erases automatically the moment you leave.',
       },
       {
-        heading: '3. Real-Time Safety Observation (Lobby, Queue & Rooms)',
-        body: 'Authorized safety moderators (ADMIN_EMAILS) may conduct unannounced, real-time observation of active sessions—including both 1-on-1 chat rooms and users connected to the lobby or matchmaking queue—and may review live unrecorded audio/video streams (whenever camera or microphone permissions are granted by your browser), chat messages, active mini-game state, and session activity solely to enforce community rules, investigate Rule 6 reports, and prevent illegal activity. When no human partner is immediately available, 18+ users may optionally interact with a clearly labeled AI Warm-Up Host (text and mini-games only, no video stream) until a real participant joins.',
-      },
-      {
-        heading: '4. Media & Browser Controls',
-        body: 'Standard peer-to-peer audio and video streams are transmitted via encrypted WebRTC channels (using STUN/TURN relay when required by NAT) and are never recorded or archived on our servers. Client-side Privacy AR Masks and Soft Background Blur filters run locally in your browser via HTML5 Canvas with zero biometric storage. Camera and microphone access occurs only when enabled by you in your browser or device settings; you can mute audio, turn off video, or revoke camera/mic permissions at any time.',
+        heading: '3. Platform Safety & Enforcement',
+        body: 'To maintain a safe community, prevent underage access, and respond to user reports, our safety systems and moderation team review reported violations and may immediately disconnect sessions or restrict accounts that breach these terms.',
       },
     ],
   },
   terms: {
-    title: 'Terms of Service',
-    subtitle: '100% Free Access, Eligibility & Platform Moderation',
+    title: 'Terms & Conditions',
+    subtitle: 'Community Rules, Ephemeral Privacy & Platform Safety',
     sections: [
       {
-        heading: '1. Age Eligibility, Free Discovery & Verification',
-        body: 'Hello Circle provides all discovery features—including Country/Region filtering, Gender filtering, Privacy AR Masks, Session Karma, Typing Indicators, and Synchronized Mini-Games—100% free with zero paywalls. Users must accurately declare their age group and accept the 6 Community Rules, Terms of Service, and Privacy Policy before entering the lobby, joining any queue, or enabling camera/microphone tracks. Adults (18+) may access Tier 1 Moderated Icebreakers and Tier 2 Live Video & Open Chat. Users under 18 are strictly isolated in the text-only Youth Support Queue.',
+        heading: '1. Community & Mode Rules',
+        body: 'Normal Chat vs. Fling 18+ rules + strict no-recording/no-harassment policy. Normal Chat supports friendly 1-on-1 video/text conversations and synced mini-games. Fling 18+ is restricted to age-verified adults (18+) and requires mutual consent. Recording, screenshotting, or restreaming another participant without consent results in immediate account restriction.',
       },
       {
-        heading: '2. Platform Moderation, Safety & Session Monitoring',
-        list: [
-          'Account & Session Records: By signing in and using Hello Circle, you acknowledge that account identifiers (Google or Telegram account IDs, email address if provided, and session logs) are maintained internally to operate the service, enforce community rules, and prevent abuse, even while users interact under anonymous display labels (Stranger / You).',
-          'Safety Monitoring & Enforcement: To maintain platform safety and enforce the Community Rules, Hello Circle reserves the right to monitor, review, and inspect active sessions—including chat rooms, lobby/queue connections, messages, and enabled audio/video streams—at any time without prior notice, and to issue warnings, terminate connections, or suspend accounts for violations.',
-          'Media Permissions: Camera and microphone streams are accessed only when enabled by your browser/device permissions, and you may mute audio, disable video, or revoke permissions at any time.',
-        ],
+        heading: '2. Ephemeral Privacy & Data We Collect',
+        body: 'Account email/ID + age flag + acceptance timestamp only; zero chat or session history saved after exit. Only your login email/ID, 18+ verification status, and policy acceptance timestamp are stored to keep your account active. All messages, game rounds, and room state exist only in ephemeral RAM.',
       },
       {
-        heading: '3. Two-Tier Consent, Automated Cooldowns & Reporting',
-        body: 'Tier 1 conversations require mutual consent from both participants before graduating to Tier 2 Live Video. Triggering 3 AI moderation flags in a Tier 1 session automatically ends the session and applies a 10-minute queue cooldown. Users may submit Rule 6 reports at any time via the in-room Report button.',
+        heading: '3. Platform Safety & Enforcement',
+        body: 'To maintain a safe community, prevent underage access, and respond to user reports, our safety systems and moderation team review reported violations and may immediately disconnect sessions or restrict accounts that breach these terms.',
       },
     ],
   },
   safety: {
-    title: 'Safety Charter & 6 Community Rules',
-    subtitle: 'Unannounced Connected-Session Observation, Age Isolation & Reporting',
+    title: 'Platform Safety',
+    subtitle: 'Community Standards & Enforcement',
     sections: [
       {
-        heading: 'The 6 Community Safety Rules',
-        list: [
-          'Rule 1 — Dignity & Respect: Zero tolerance for harassment, bullying, hate speech, or coercion.',
-          'Rule 2 — Privacy Protection: Never solicit or share phone numbers, addresses, or private social handles in moderated rooms.',
-          'Rule 3 — Strict Age Boundaries: Under-18 accounts are isolated in text-only youth support queues; adults may never attempt to contact minors.',
-          'Rule 4 — Safe Media & Consent: No sexually explicit content, non-consensual sharing, or unsolicited explicit imagery (applies equally to in-chat GIF/image sharing and live video).',
-          'Rule 5 — Authentic Participation: No spam, phishing links, scams, or automated bot flooding (enforced via per-user rate limits across chat, queues, likes, and reports).',
-          'Rule 6 — Active Reporting & Moderation: Report safety concerns immediately via the in-room Report button; verified abuse results in trust score penalties, forced disconnection, or account suspension.',
-        ],
+        heading: '1. Community & Mode Rules',
+        body: 'Normal Chat: friendly video/text & mini-games; zero harassment, spam, hate speech, nudity, or explicit content. Fling 18+: strictly consenting adults 18+; zero underage access or non-consensual behavior. Conduct: no recording, screenshotting, or restreaming another user without consent.',
       },
       {
-        heading: 'Moderator Observation & Enforcement Across Lobby, Queue & Rooms',
-        body: 'By accepting the Community Rules and entering Hello Circle, you consent to unannounced real-time safety observation by authorized moderators (ADMIN_EMAILS) across the lobby, matchmaking queue, and active rooms, as well as automated AI filtering and human enforcement (warnings, forced disconnects, or account suspension) for rule violations. Live audio/video feeds are only accessible when camera/microphone permissions are granted by your browser and are never recorded or archived.',
+        heading: '2. Ephemeral Privacy & Data We Collect',
+        body: 'Account email/ID + age flag + acceptance timestamp only; zero chat or session history saved after exit.',
       },
       {
-        heading: 'Age-Group Isolation, Reporting & Crisis Resources',
-        body: 'Under-18 accounts are routed exclusively to the text-only Youth Support Queue and cannot match with 18+ users. Every adult room includes a one-click Report button that captures recent context for Trust & Safety review and blocks the peer from future matches. If our AI safety layer detects self-harm or crisis indicators, 24/7 confidential helpline contacts (988, Childline, Tele-MANAS) are surfaced immediately.',
+        heading: '3. Platform Safety & Enforcement',
+        body: 'To maintain a safe community, prevent underage access, and respond to user reports, our safety systems and moderation team review reported violations and may immediately disconnect sessions or restrict accounts that breach these terms.',
       },
     ],
   },
 };
 
 export function LegalPolicyContent({ policyKey }) {
-  const policy = LEGAL_POLICIES[policyKey] || LEGAL_POLICIES.safety;
+  const policy = LEGAL_POLICIES[policyKey] || LEGAL_POLICIES.terms;
   return (
     <div className="space-y-4">
       <div>
-        <h2 className="text-lg font-bold text-white">{policy.title}</h2>
-        <p className="text-xs text-indigo-300 mt-0.5">{policy.subtitle}</p>
+        <h2 className="font-dot text-base text-[#F4F4F5]">{policy.title}</h2>
+        <p className="text-xs text-[#C084FC] mt-1">{policy.subtitle}</p>
       </div>
-      <div className="space-y-3 text-xs text-slate-300 leading-relaxed">
+      <div className="space-y-3 text-xs text-[#F4F4F5] leading-relaxed">
         {policy.sections.map((sec, idx) => (
           <div
             key={idx}
-            className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-1.5"
+            className="rounded-[4px] border border-[#1E1B29] bg-[#000000] p-4 space-y-1.5"
           >
-            <h3 className="font-semibold text-white">{sec.heading}</h3>
-            {sec.body && <p className="text-slate-300">{sec.body}</p>}
-            {sec.list && (
-              <ul className="list-disc pl-4 space-y-1 text-slate-300">
-                {sec.list.map((item, i) => (
-                  <li key={i}>{item}</li>
-                ))}
-              </ul>
-            )}
+            <h3 className="font-semibold text-[#F4F4F5]">{sec.heading}</h3>
+            <p className="text-[#8E8A9E]">{sec.body}</p>
           </div>
         ))}
       </div>
@@ -115,35 +100,35 @@ export function LegalPolicyContent({ policyKey }) {
 
 export function LegalPolicyPage({ policyKey }) {
   return (
-    <div className="min-h-screen text-slate-100 px-4 py-10">
-      <div className="max-w-2xl mx-auto glass-panel-strong p-6 sm:p-8 space-y-6 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-white/10 pb-4">
+    <div className="min-h-[100dvh] bg-[#000000] text-[#F4F4F5] px-4 py-8">
+      <div className="max-w-2xl mx-auto amoled-panel p-6 space-y-5">
+        <div className="flex items-center justify-between border-b border-[#1E1B29] pb-4">
           <div className="flex items-center gap-2.5">
-            <ShieldCheck className="w-5 h-5 text-cyan-300" />
-            <span className="text-sm font-bold text-white">Hello Circle Safe Spaces</span>
+            <ShieldCheck className="w-4 h-4 text-[#C084FC]" />
+            <span className="font-dot text-xs text-[#F4F4F5]">HELLO CIRCLE // LEGAL</span>
           </div>
           <Link
             to="/"
-            className="glass-pill hover:bg-white/10 rounded-xl px-3 py-1.5 text-xs text-slate-200 flex items-center gap-1.5"
+            className="amoled-btn px-3 py-1.5 text-xs text-[#F4F4F5] flex items-center gap-1.5"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            Back to App
+            Back
           </Link>
         </div>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {[
-            { key: 'privacy', to: '/privacy', label: 'Privacy Policy' },
-            { key: 'terms', to: '/terms', label: 'Terms of Service' },
-            { key: 'safety', to: '/safety', label: 'Safety & 6 Rules' },
+            { key: 'terms', to: '/terms', label: 'Terms' },
+            { key: 'privacy', to: '/privacy', label: 'Privacy' },
+            { key: 'safety', to: '/safety', label: 'Safety' },
           ].map((item) => (
             <Link
               key={item.key}
               to={item.to}
-              className={`rounded-xl px-3 py-1.5 text-xs font-semibold border transition ${
+              className={`rounded-[4px] px-3 py-1.5 text-xs font-medium border transition-snap ${
                 policyKey === item.key
-                  ? 'border-cyan-400/50 bg-cyan-500/20 text-cyan-100'
-                  : 'border-white/10 bg-white/[0.03] text-slate-400 hover:text-white'
+                  ? 'border-[#C084FC] bg-[rgba(192,132,252,0.14)] text-[#F4F4F5]'
+                  : 'border-[#1E1B29] bg-[#000000] text-[#8E8A9E] hover:text-[#F4F4F5]'
               }`}
             >
               {item.label}
@@ -165,7 +150,6 @@ const GoogleSignInButton = memo(function GoogleSignInButton({
 }) {
   const googleBtnRef = useRef(null);
   const renderedRef = useRef(false);
-  const hasGoogleRef = useRef(Boolean(import.meta.env.VITE_GOOGLE_CLIENT_ID));
   const [showDivider, setShowDivider] = useState(Boolean(import.meta.env.VITE_GOOGLE_CLIENT_ID));
 
   const callbacksRef = useRef({ apiUrl, onAuthenticated, onError, onLoadingChange });
@@ -194,7 +178,6 @@ const GoogleSignInButton = memo(function GoogleSignInButton({
       }
 
       if (cancelled || !clientId) return;
-      hasGoogleRef.current = true;
       setShowDivider(true);
 
       const tryRender = () => {
@@ -221,6 +204,9 @@ const GoogleSignInButton = memo(function GoogleSignInButton({
               });
               const data = await res.json();
               if (!res.ok) throw new Error(data.error || 'Google sign-in failed');
+              if (data.user?.is_banned) {
+                throw new Error('This account has been restricted for violating community terms.');
+              }
               notifyAuth(data.token, data.user);
             } catch (err) {
               notifyError(err.message);
@@ -234,7 +220,7 @@ const GoogleSignInButton = memo(function GoogleSignInButton({
           theme: 'filled_black',
           size: 'large',
           width: 320,
-          shape: 'pill',
+          shape: 'rectangular',
         });
         return true;
       };
@@ -258,14 +244,12 @@ const GoogleSignInButton = memo(function GoogleSignInButton({
   }, []);
 
   return (
-    <div className={showDivider ? 'mb-6 flex flex-col items-center' : 'hidden'}>
+    <div className={showDivider ? 'mb-4 flex flex-col items-center' : 'hidden'}>
       <div ref={googleBtnRef} className="min-h-[40px] flex items-center justify-center" />
-      <div className="flex items-center gap-3 w-full my-5">
-        <div className="h-px flex-1 bg-slate-800" />
-        <span className="text-[11px] uppercase tracking-wider text-slate-500">
-          or quick access
-        </span>
-        <div className="h-px flex-1 bg-slate-800" />
+      <div className="flex items-center gap-3 w-full my-3">
+        <div className="h-px flex-1 bg-[#1E1B29]" />
+        <span className="font-tech text-[10px] uppercase tracking-wider text-[#8E8A9E]">or</span>
+        <div className="h-px flex-1 bg-[#1E1B29]" />
       </div>
     </div>
   );
@@ -279,22 +263,36 @@ export default function AuthGate({
   telegramAuthError = '',
   onRetryTelegramAuth,
   onOpenExternalBrowser,
+  externalError = '',
 }) {
-  const [demoAuthEnabled, setDemoAuthEnabled] = useState(
-    import.meta.env.VITE_ALLOW_DEMO_AUTH !== 'false'
-  );
+  const supabaseReady = isSupabaseConfigured();
+  const [authConfig, setAuthConfig] = useState({
+    supabaseEnabled: supabaseReady,
+    googleEnabled: Boolean(import.meta.env.VITE_GOOGLE_CLIENT_ID),
+    demoAuthEnabled: import.meta.env.VITE_ALLOW_DEMO_AUTH !== 'false',
+  });
   const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [authMode, setAuthMode] = useState('signin'); // 'signin' | 'signup'
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(externalError || '');
+  const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    if (externalError) setError(externalError);
+  }, [externalError]);
 
   useEffect(() => {
     let active = true;
     fetch(`${apiUrl}/api/auth/config`)
       .then((res) => res.json())
       .then((data) => {
-        if (active && typeof data?.demoAuthEnabled === 'boolean') {
-          setDemoAuthEnabled(data.demoAuthEnabled);
-        }
+        if (!active || !data) return;
+        setAuthConfig((prev) => ({
+          supabaseEnabled: typeof data.supabaseEnabled === 'boolean' ? data.supabaseEnabled : prev.supabaseEnabled,
+          googleEnabled: typeof data.googleEnabled === 'boolean' ? data.googleEnabled : prev.googleEnabled,
+          demoAuthEnabled: typeof data.demoAuthEnabled === 'boolean' ? data.demoAuthEnabled : prev.demoAuthEnabled,
+        }));
       })
       .catch(() => {});
     return () => {
@@ -302,21 +300,76 @@ export default function AuthGate({
     };
   }, [apiUrl]);
 
-  async function handleDemoLogin(asAdmin = false) {
+  async function finalizeSupabaseToken(accessToken) {
+    const authUser = await fetchSupabaseUser(accessToken);
+    if (authUser?.id) {
+      await hydrateSupabaseProfile(authUser, accessToken);
+    }
+
+    const meRes = await fetch(`${apiUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    const meData = await meRes.json().catch(() => ({}));
+    if (!meRes.ok) {
+      throw new Error(meData.error || 'Authentication check failed');
+    }
+    if (meData.user?.is_banned) {
+      throw new Error('Account restricted for violating community terms.');
+    }
+    onAuthenticated(accessToken, meData.user);
+  }
+
+  async function handleSupabaseEmailAuth(e) {
+    e.preventDefault();
+    if (!email.trim() || !password) {
+      setError('Enter both email and password.');
+      return;
+    }
     setLoading(true);
     setError('');
+    setNotice('');
     try {
+      if (authMode === 'signup') {
+        const res = await signUpWithSupabasePassword(email.trim(), password);
+        if (res.needsConfirmation) {
+          setNotice('Check your email to confirm your account, then sign in.');
+          return;
+        }
+        if (res.session?.access_token) {
+          await finalizeSupabaseToken(res.session.access_token);
+        }
+      } else {
+        const session = await signInWithSupabasePassword(email.trim(), password);
+        await finalizeSupabaseToken(session.access_token);
+      }
+    } catch (err) {
+      setError(err.message || 'Sign-in failed');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleDemoLogin(e) {
+    e.preventDefault();
+    setLoading(true);
+    setError('');
+    setNotice('');
+    try {
+      const cleanEmail = email.trim().toLowerCase();
+      const displayName = cleanEmail ? cleanEmail.split('@')[0] : `Member_${Math.random().toString(36).slice(2, 6)}`;
       const res = await fetch(`${apiUrl}/api/auth/demo`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: asAdmin ? 'Safety Moderator' : `Member_${Math.random().toString(36).slice(2, 6)}`,
-          email: email.trim() || (asAdmin ? 'admin@socialchat.local' : undefined),
-          asAdmin,
+          name: displayName,
+          email: cleanEmail || undefined,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Sign-in failed');
+      if (data.user?.is_banned) {
+        throw new Error('Account restricted for violating community terms.');
+      }
       onAuthenticated(data.token, data.user);
     } catch (err) {
       setError(err.message || 'Unable to connect to server');
@@ -326,62 +379,57 @@ export default function AuthGate({
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center px-4 py-12">
-      <div className="w-full max-w-md glass-panel-strong p-8 shadow-2xl">
-        <div className="flex items-center gap-3 mb-6">
-          <div className="h-11 w-11 rounded-full p-[2.5px] bg-gradient-to-tr from-teal-400 via-cyan-300 to-violet-500 shadow-[0_0_20px_rgba(34,211,238,0.3)] flex items-center justify-center">
-            <div className="h-full w-full rounded-full bg-[#0B0E14] flex items-center justify-center text-cyan-300">
-              <ShieldCheck className="w-5 h-5" />
-            </div>
-          </div>
+    <div className="h-[100dvh] overflow-y-auto bg-[#000000] flex items-center justify-center px-4 py-6">
+      <div className="w-full max-w-md amoled-panel p-6">
+        <div className="flex items-center justify-between border-b border-[#1E1B29] pb-4 mb-5">
           <div>
-            <h1 className="text-xl font-bold text-white tracking-tight">Hello Circle</h1>
-            <p className="text-xs text-slate-400">
-              Free Glassmorphism Theater · AI-Moderated Video &amp; Chat
+            <h1 className="font-dot text-lg text-[#F4F4F5] tracking-wide">HELLO CIRCLE</h1>
+            <p className="text-xs text-[#8E8A9E] mt-1">
+              Live 1-on-1 video, text &amp; synced games
             </p>
           </div>
+          <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-[#1E1B29] bg-[#000000] px-2.5 py-1 font-tech text-[10px] text-[#34D399]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#34D399]" />
+            ZERO LOGS
+          </span>
         </div>
 
-        <div className="rounded-xl bg-white/[0.03] border border-white/10 p-4 mb-6 space-y-2 text-xs text-slate-300">
-          <div className="flex items-center gap-2 text-teal-300 font-medium">
-            <Lock className="w-4 h-4" />
-            <span>100% Free · Age-verified routing &amp; P2P WebRTC</span>
-          </div>
-          <p className="text-slate-400 leading-relaxed">
-            Sign in to verify your session, customize country &amp; privacy filters, and match into
-            live video theaters, synchronized mini-games, or youth support spaces.
+        <div className="rounded-[4px] bg-[#000000] border border-[#1E1B29] p-3 mb-5 flex items-start gap-2.5 text-xs">
+          <Lock className="w-3.5 h-3.5 text-[#C084FC] shrink-0 mt-0.5" />
+          <p className="text-[#8E8A9E] leading-relaxed">
+            Chats, game rounds, and session state stay strictly in temporary RAM and erase when you leave.
           </p>
         </div>
 
         {isTelegram ? (
           <div className="space-y-3 mb-5">
             {telegramAuthLoading ? (
-              <div className="rounded-xl border border-cyan-400/35 bg-cyan-500/10 p-4 flex items-center gap-3 text-xs text-cyan-100">
-                <Loader2 className="w-4 h-4 animate-spin text-cyan-300 shrink-0" />
-                <span>Verifying your Telegram Mini App session...</span>
+              <div className="rounded-[4px] border border-[#1E1B29] bg-[#000000] p-4 flex items-center gap-3 text-xs text-[#F4F4F5]">
+                <Loader2 className="w-4 h-4 animate-spin text-[#C084FC] shrink-0" />
+                <span>Verifying Telegram session...</span>
               </div>
             ) : telegramAuthError ? (
-              <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 p-4 space-y-3 text-xs text-amber-100">
-                <p className="leading-relaxed">{telegramAuthError}</p>
+              <div className="rounded-[4px] border border-[#F43F5E] bg-[#000000] p-4 space-y-3 text-xs text-[#F4F4F5]">
+                <p className="leading-relaxed text-[#F43F5E]">{telegramAuthError}</p>
                 <div className="flex flex-wrap gap-2">
                   {onRetryTelegramAuth && (
                     <button
                       type="button"
                       onClick={onRetryTelegramAuth}
-                      className="glow-cyan-btn rounded-xl px-3.5 py-2 text-xs font-bold flex items-center gap-1.5"
+                      className="btn-accent px-3.5 py-2 text-xs flex items-center gap-1.5"
                     >
                       <Send className="w-3.5 h-3.5" />
-                      Retry Telegram Sign-In
+                      Retry Sign-In
                     </button>
                   )}
                   {onOpenExternalBrowser && (
                     <button
                       type="button"
                       onClick={() => onOpenExternalBrowser()}
-                      className="glass-pill hover:bg-white/10 rounded-xl px-3.5 py-2 text-xs font-semibold text-white flex items-center gap-1.5"
+                      className="amoled-btn px-3.5 py-2 text-xs font-medium flex items-center gap-1.5"
                     >
-                      <ExternalLink className="w-3.5 h-3.5 text-cyan-300" />
-                      Open in External Browser
+                      <ExternalLink className="w-3.5 h-3.5 text-[#C084FC]" />
+                      Open in Browser
                     </button>
                   )}
                 </div>
@@ -389,71 +437,150 @@ export default function AuthGate({
             ) : null}
           </div>
         ) : (
-          <GoogleSignInButton
-            apiUrl={apiUrl}
-            onAuthenticated={onAuthenticated}
-            onError={setError}
-            onLoadingChange={setLoading}
-          />
+          <>
+            {supabaseReady && (
+              <div className="mb-4">
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => {
+                    setError('');
+                    try {
+                      signInWithSupabaseGoogle();
+                    } catch (err) {
+                      setError(err.message);
+                    }
+                  }}
+                  className="w-full amoled-btn py-2.5 px-4 text-xs font-semibold flex items-center justify-center gap-2"
+                >
+                  <span>Continue with Google</span>
+                </button>
+              </div>
+            )}
+
+            <GoogleSignInButton
+              apiUrl={apiUrl}
+              onAuthenticated={onAuthenticated}
+              onError={setError}
+              onLoadingChange={setLoading}
+            />
+          </>
         )}
 
-        {demoAuthEnabled && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleDemoLogin(false);
-            }}
-            className="space-y-4"
-          >
+        {supabaseReady && !isTelegram && (
+          <form onSubmit={handleSupabaseEmailAuth} className="space-y-3 mb-4">
+            <div className="flex gap-1.5 p-1 rounded-[4px] bg-[#000000] border border-[#1E1B29]">
+              <button
+                type="button"
+                onClick={() => setAuthMode('signin')}
+                className={`flex-1 rounded-[4px] py-1.5 font-tech text-[11px] uppercase transition-snap ${
+                  authMode === 'signin'
+                    ? 'bg-[rgba(192,132,252,0.14)] text-[#C084FC] border border-[#C084FC]'
+                    : 'text-[#8E8A9E] hover:text-[#F4F4F5] border border-transparent'
+                }`}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuthMode('signup')}
+                className={`flex-1 rounded-[4px] py-1.5 font-tech text-[11px] uppercase transition-snap ${
+                  authMode === 'signup'
+                    ? 'bg-[rgba(192,132,252,0.14)] text-[#C084FC] border border-[#C084FC]'
+                    : 'text-[#8E8A9E] hover:text-[#F4F4F5] border border-transparent'
+                }`}
+              >
+                Create Account
+              </button>
+            </div>
+
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Email <span className="text-slate-500">(optional for local session)</span>
+              <label className="block font-tech text-[11px] uppercase text-[#8E8A9E] mb-1">
+                Email
               </label>
               <input
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
-                className="w-full rounded-xl bg-[#0B0E14]/80 border border-white/10 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                className="w-full rounded-[4px] bg-[#000000] border border-[#1E1B29] px-3 py-2 text-sm text-[#F4F4F5] placeholder:text-[#8E8A9E]/50 focus:outline-none focus:border-[#C084FC]"
               />
             </div>
 
-            {error && (
-              <div className="rounded-xl bg-rose-500/10 border border-rose-400/35 px-3.5 py-2.5 text-xs text-rose-200">
-                {error}
-              </div>
-            )}
+            <div>
+              <label className="block font-tech text-[11px] uppercase text-[#8E8A9E] mb-1">
+                Password
+              </label>
+              <input
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-[4px] bg-[#000000] border border-[#1E1B29] px-3 py-2 text-sm text-[#F4F4F5] placeholder:text-[#8E8A9E]/50 focus:outline-none focus:border-[#C084FC]"
+              />
+            </div>
 
             <button
               type="submit"
               disabled={loading}
-              className="w-full glow-cyan-btn flex items-center justify-center gap-2 rounded-xl disabled:opacity-50 px-4 py-2.5 text-sm font-bold transition"
+              className="w-full btn-accent disabled:opacity-50 px-4 py-2.5 text-sm"
             >
-              <Sparkles className="w-4 h-4" />
-              {loading ? 'Signing in...' : 'Continue Anonymously'}
-            </button>
-
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => handleDemoLogin(true)}
-              className="w-full glass-pill hover:bg-white/10 flex items-center justify-center gap-2 rounded-xl disabled:opacity-50 px-4 py-2 text-xs font-medium text-slate-200 transition"
-            >
-              <UserCheck className="w-4 h-4 text-amber-400" />
-              Sign in as Demo Safety Admin
+              {loading
+                ? 'Authenticating...'
+                : authMode === 'signup'
+                  ? 'Create Account'
+                  : 'Sign In'}
             </button>
           </form>
         )}
 
-        <footer className="mt-6 pt-4 border-t border-white/10 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-[11px] text-slate-400">
-          <Link to="/privacy" className="hover:text-cyan-300 underline-offset-2 hover:underline">
-            Privacy Policy
+        {authConfig.demoAuthEnabled && !supabaseReady && (
+          <form onSubmit={handleDemoLogin} className="space-y-3">
+            <div>
+              <label className="block font-tech text-[11px] uppercase text-[#8E8A9E] mb-1.5">
+                Email <span className="normal-case opacity-75">(optional for local dev)</span>
+              </label>
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                className="w-full rounded-[4px] bg-[#000000] border border-[#1E1B29] px-3 py-2.5 text-sm text-[#F4F4F5] placeholder:text-[#8E8A9E]/50 focus:outline-none focus:border-[#C084FC]"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full btn-accent disabled:opacity-50 px-4 py-2.5 text-sm"
+            >
+              {loading ? 'Signing in...' : 'Enter Hello Circle'}
+            </button>
+          </form>
+        )}
+
+        {error && (
+          <div className="mt-3 rounded-[4px] bg-[#000000] border border-[#F43F5E] px-3 py-2 text-xs text-[#F43F5E] flex items-start gap-2">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {notice && (
+          <div className="mt-3 rounded-[4px] bg-[#000000] border border-[#34D399] px-3 py-2 text-xs text-[#34D399]">
+            {notice}
+          </div>
+        )}
+
+        <footer className="mt-5 pt-4 border-t border-[#1E1B29] flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-[11px] text-[#8E8A9E]">
+          <Link to="/terms" className="hover:text-[#F4F4F5] transition-snap">
+            Terms
           </Link>
-          <Link to="/terms" className="hover:text-cyan-300 underline-offset-2 hover:underline">
-            Terms of Service
+          <Link to="/privacy" className="hover:text-[#F4F4F5] transition-snap">
+            Privacy
           </Link>
-          <Link to="/safety" className="hover:text-cyan-300 underline-offset-2 hover:underline">
-            Safety &amp; 6 Rules
+          <Link to="/safety" className="hover:text-[#F4F4F5] transition-snap">
+            Safety
           </Link>
         </footer>
       </div>

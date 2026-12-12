@@ -5,16 +5,15 @@ const helmet = require('helmet');
 const { Server } = require('socket.io');
 
 const config = require('./config/env');
-const telemetry = require('./config/telemetry');
 const { requireAuth, requireAdmin, verifySocketAuth } = require('./middleware/authMiddleware');
 const authController = require('./controllers/authController');
 const reportController = require('./controllers/reportController');
 const createAdminController = require('./controllers/adminController');
 const {
   createMatchmakingState,
+  registerConnectedUser,
   registerMatchmakingHandlers,
   broadcastPresence,
-  findActiveSessionForUser,
 } = require('./sockets/matchmakingHandler');
 const { registerSignalingHandlers } = require('./sockets/signalingHandler');
 const { registerChatHandlers } = require('./sockets/chatHandler');
@@ -55,29 +54,29 @@ const io = new Server(server, {
 
 const matchmakingState = createMatchmakingState();
 matchmakingState.notifyAdmins = () => emitAdminStateUpdate(io, matchmakingState);
+app.set('io', io);
+app.set('matchmakingState', matchmakingState);
 app.set('notifyAdmins', matchmakingState.notifyAdmins);
 
 const getRealtimeMetrics = () => ({
-  onlineUsers: io.sockets.sockets.size,
-  activeRooms: matchmakingState.rooms.size,
-  queuedIcebreaker: matchmakingState.queues.icebreaker.length,
-  queuedOpen: matchmakingState.queues.open.length,
-  queuedUnderageSupport: matchmakingState.queues.underage_support.length,
+  onlineUsers: matchmakingState.connectedUsers.size,
+  activeRooms: matchmakingState.activeRooms.size,
+  queuedNormal: matchmakingState.normalQueue.length,
+  queuedFling: matchmakingState.flingQueue.length,
 });
 
 const adminController = createAdminController({
-  getRealtimeMetrics,
   io,
   matchmakingState,
 });
 
-// Health & config routes (zero auth overhead for external uptime monitors)
+// Health & config routes (zero auth overhead for uptime monitors)
 app.get('/health', (req, res) => {
   res.json({
     ok: true,
     uptime: process.uptime(),
-    onlineCount: io.sockets.sockets.size,
-    service: 'social-chat-platform-server',
+    onlineCount: matchmakingState.connectedUsers.size,
+    service: 'hello-circle-server',
     ...getRealtimeMetrics(),
   });
 });
@@ -174,46 +173,31 @@ app.post('/api/chat/translate', requireAuth, async (req, res) => {
   });
 });
 
+// Auth & profile routes
 app.get('/api/auth/config', authController.getAuthConfig);
 app.post('/api/auth/google', authController.googleAuth);
 app.post('/api/auth/telegram', authController.telegramAuth);
 app.post('/api/auth/demo', authController.demoAuth);
 app.get('/api/auth/me', requireAuth, authController.getMe);
 app.post('/api/auth/onboarding', requireAuth, authController.completeOnboarding);
+app.post('/api/auth/age-verify', requireAuth, authController.verifyAge18);
 app.patch('/api/auth/preferences', requireAuth, authController.updatePreferences);
 
-// Safety & reporting routes
+// Ephemeral in-RAM safety report forwarder
 app.post('/api/reports', requireAuth, reportController.createReport);
-app.get('/api/reports/mine', requireAuth, reportController.listMyReports);
-app.post('/api/support/ticket', requireAuth, reportController.createUnderageSupportTicket);
 
-// Admin moderation console routes
+// Admin control routes (strictly cmnaveeen@gmail.com ONLY)
 app.get('/api/admin/overview', requireAuth, requireAdmin, adminController.getOverview);
-app.get('/api/admin/users/:id/inspect', requireAuth, requireAdmin, adminController.inspectUser);
-app.patch('/api/admin/reports/:id', requireAuth, requireAdmin, adminController.resolveReport);
-app.post('/api/admin/users/:id/action', requireAuth, requireAdmin, adminController.moderateUser);
-app.post('/api/admin/broadcast', requireAuth, requireAdmin, adminController.broadcastAnnouncement);
+app.post('/api/admin/users/:id/kick', requireAuth, requireAdmin, adminController.kickUser);
+app.post('/api/admin/users/:id/ban', requireAuth, requireAdmin, adminController.banUser);
+app.post('/api/admin/users/:id/unban', requireAuth, requireAdmin, adminController.unbanUser);
 
 // Authenticated Socket.IO pipeline
 io.use(verifySocketAuth);
 
 io.on('connection', (socket) => {
-  telemetry.registerConnection(socket.user, socket.id);
+  registerConnectedUser(matchmakingState, socket);
   broadcastPresence(io, matchmakingState);
-  if (matchmakingState.activeAnnouncement) {
-    socket.emit('platform:announcement', matchmakingState.activeAnnouncement);
-  }
-  const existingSession = findActiveSessionForUser(
-    matchmakingState,
-    socket.user.id,
-    socket.id
-  );
-  if (existingSession) {
-    socket.emit('session:duplicate_detected', {
-      message: 'Active session detected in another tab.',
-      ...existingSession,
-    });
-  }
   registerAdminHandlers(io, socket, matchmakingState);
   registerMatchmakingHandlers(io, socket, matchmakingState);
   registerSignalingHandlers(io, socket, matchmakingState);
@@ -228,8 +212,8 @@ app.use((err, req, res, next) => {
 
 if (require.main === module) {
   server.listen(config.port, () => {
-    console.log(`[server] Social Chat Platform listening on port ${config.port}`);
+    console.log(`[server] Hello Circle server listening on port ${config.port}`);
   });
 }
 
-module.exports = { app, server, io };
+module.exports = { app, server, io, matchmakingState };

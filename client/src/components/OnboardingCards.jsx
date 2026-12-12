@@ -1,77 +1,120 @@
-import { useState } from 'react';
-import {
-  Globe,
-  ShieldAlert,
-  Sparkles,
-  CheckCircle2,
-  ChevronRight,
-  ChevronLeft,
-  Users,
-} from 'lucide-react';
-import {
-  SUPPORTED_LANGUAGES,
-  INTEREST_OPTIONS,
-  AVATAR_COLORS,
-  GENDER_OPTIONS,
-  SEEKING_OPTIONS,
-  getRulesForLanguage,
-} from '../utils/i18nRules';
-import { MY_COUNTRY_OPTIONS, detectDefaultCountry } from '../utils/countries';
+import { useRef, useState } from 'react';
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ShieldCheck } from 'lucide-react';
+import { isSupabaseConfigured, updateSupabaseProfile } from '../utils/supabaseClient';
+
+const CARDS = [
+  {
+    id: 'rules',
+    num: '01',
+    title: 'Community & Mode Rules',
+    items: [
+      {
+        label: 'Normal Chat',
+        text: 'Friendly video/text & mini-games; zero harassment, spam, hate speech, nudity, or explicit content.',
+      },
+      {
+        label: 'Fling 18+',
+        text: 'Strictly consenting adults 18+; zero underage access or non-consensual behavior.',
+      },
+      {
+        label: 'Conduct',
+        text: 'No recording, screenshotting, or restreaming another user without consent.',
+      },
+    ],
+  },
+  {
+    id: 'privacy',
+    num: '02',
+    title: 'Ephemeral Privacy (Zero Logs)',
+    items: [
+      {
+        label: 'Minimal Account Record',
+        text: 'Only your login email/ID, 18+ status, and policy acceptance timestamp are kept to keep your account active.',
+      },
+      {
+        label: 'RAM-Only Sessions',
+        text: 'Every message, game round, and live session log lives strictly in temporary RAM and erases automatically the moment you leave.',
+      },
+    ],
+  },
+  {
+    id: 'safety',
+    num: '03',
+    title: 'Platform Safety & 18+ Check',
+    items: [
+      {
+        label: 'Safety Enforcement',
+        text: 'Review the full Terms & Conditions below before entering. You can optionally unlock Fling 18+ now or later from the top bar.',
+      },
+    ],
+  },
+];
+
+const TERMS_SECTIONS = [
+  {
+    heading: '1. Community & Mode Rules',
+    body: 'Normal Chat vs. Fling 18+ rules + strict no-recording/no-harassment policy.',
+  },
+  {
+    heading: '2. Ephemeral Privacy & Data We Collect',
+    body: 'Account email/ID + age flag + acceptance timestamp only; zero chat or session history saved after exit.',
+  },
+  {
+    heading: '3. Platform Safety & Enforcement',
+    body: 'To maintain a safe community, prevent underage access, and respond to user reports, our safety systems and moderation team review reported violations and may immediately disconnect sessions or restrict accounts that breach these terms.',
+  },
+];
 
 export default function OnboardingCards({
   apiUrl,
   token,
   user,
-  preselectedInterest = '',
   onCompleted,
 }) {
-  const [step, setStep] = useState(0);
-  const [language, setLanguage] = useState(user?.language || 'en');
-  const [country, setCountry] = useState(
-    user?.country && user.country !== 'GLOBAL' ? user.country : detectDefaultCountry()
-  );
-  const [ageGroup, setAgeGroup] = useState(user?.ageGroup || '18-24');
-  const [avatarColor, setAvatarColor] = useState(user?.avatarColor || AVATAR_COLORS[0]);
-  const [gender, setGender] = useState(user?.gender || 'prefer_not_to_say');
-  const [seekingGender, setSeekingGender] = useState(user?.seekingGender || 'everyone');
-  const [interests, setInterests] = useState(() => {
-    const base =
-      Array.isArray(user?.interests) && user.interests.length > 0
-        ? user.interests
-        : ['Tech & Coding', 'Mental Wellness'];
-    if (
-      preselectedInterest &&
-      !base.some((i) => i.toLowerCase() === preselectedInterest.toLowerCase())
-    ) {
-      return [preselectedInterest, ...base].slice(0, 5);
-    }
-    return base;
-  });
-  const [acceptedGuidelines, setAcceptedGuidelines] = useState(false);
-  const [acceptedPolicy, setAcceptedPolicy] = useState(false);
+  const [cardIndex, setCardIndex] = useState(0);
+  const [termsExpanded, setTermsExpanded] = useState(false);
+  const [confirm18Plus, setConfirm18Plus] = useState(Boolean(user?.age_verified));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  const rules = getRulesForLanguage(language);
+  const touchStartXRef = useRef(null);
+  const touchDeltaXRef = useRef(0);
 
-  function toggleInterest(item) {
-    setInterests((prev) => {
-      if (prev.includes(item)) return prev.filter((x) => x !== item);
-      if (prev.length >= 5) return prev;
-      return [...prev, item];
-    });
+  function goNext() {
+    setCardIndex((prev) => Math.min(CARDS.length - 1, prev + 1));
   }
 
-  async function handleSubmit() {
-    if (!acceptedGuidelines || !acceptedPolicy) {
-      setError(
-        'Please accept both the 6 Community Safety Rules and the Terms of Service & Privacy Policy to proceed.'
-      );
-      return;
+  function goBack() {
+    setCardIndex((prev) => Math.max(0, prev - 1));
+  }
+
+  function handleTouchStart(e) {
+    touchStartXRef.current = e.touches?.[0]?.clientX ?? null;
+    touchDeltaXRef.current = 0;
+  }
+
+  function handleTouchMove(e) {
+    if (touchStartXRef.current === null) return;
+    const x = e.touches?.[0]?.clientX ?? touchStartXRef.current;
+    touchDeltaXRef.current = x - touchStartXRef.current;
+  }
+
+  function handleTouchEnd() {
+    const delta = touchDeltaXRef.current;
+    touchStartXRef.current = null;
+    touchDeltaXRef.current = 0;
+    if (delta < -42) {
+      goNext();
+    } else if (delta > 42) {
+      goBack();
     }
+  }
+
+  async function handleAgreeAndEnter() {
     setSubmitting(true);
     setError('');
     try {
+      const nowIso = new Date().toISOString();
       const res = await fetch(`${apiUrl}/api/auth/onboarding`, {
         method: 'POST',
         headers: {
@@ -79,343 +122,198 @@ export default function OnboardingCards({
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
-          avatarColor,
-          language,
-          country,
-          seekingCountry: 'GLOBAL',
-          ageGroup,
-          gender,
-          seekingGender,
-          interests,
-          acceptedGuidelines,
-          acceptedPolicy,
+          acceptedPolicy: true,
+          ageVerified: Boolean(confirm18Plus),
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not save onboarding profile');
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not save onboarding acceptance');
+      }
+
+      if (isSupabaseConfigured() && user?.id && token) {
+        await updateSupabaseProfile(
+          user.id,
+          {
+            policy_accepted_at: data.user?.policy_accepted_at || nowIso,
+            age_verified: Boolean(confirm18Plus || data.user?.age_verified),
+          },
+          token
+        ).catch(() => {});
+      }
+
+      try {
+        localStorage.setItem('hc_policy_accepted', 'true');
+        if (confirm18Plus || data.user?.age_verified) {
+          localStorage.setItem('hc_age_verified', 'true');
+        }
+      } catch {
+        // ignore storage errors
+      }
+
       onCompleted(data.user);
     } catch (err) {
-      setError(err.message);
+      setError(err.message || 'Unable to complete onboarding');
     } finally {
       setSubmitting(false);
     }
   }
 
-  const steps = ['Preferences & Region', 'Age Safety Gate', '6 Rules & Consent'];
+  const currentCard = CARDS[cardIndex];
 
   return (
-    <div className="min-h-screen flex items-center justify-center px-4 py-8">
-      <div className="w-full max-w-2xl glass-panel-strong p-6 sm:p-8 shadow-2xl space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-white/10 pb-4">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-cyan-300">
-              Step {step + 1} of {steps.length} · {steps[step]}
-            </p>
-            <h2 className="text-xl font-bold text-white mt-1">{rules.welcomeTitle}</h2>
+    <div className="h-[100dvh] overflow-y-auto bg-[#000000] flex items-center justify-center px-4 py-6">
+      <div
+        className="w-full max-w-lg amoled-panel p-5 sm:p-6 flex flex-col gap-4"
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+      >
+        {/* Top Bar inside Modal: Dot-Matrix Counter + Progress Indicators */}
+        <div className="flex items-center justify-between border-b border-[#1E1B29] pb-3.5">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-[#C084FC]" />
+            <span className="font-dot text-xs text-[#F4F4F5]">HELLO CIRCLE</span>
           </div>
-          <div className="flex gap-2">
-            {steps.map((_, idx) => (
-              <span
-                key={idx}
-                className={`h-2 w-8 rounded-full transition ${
-                  idx <= step ? 'bg-gradient-to-r from-teal-400 to-cyan-300' : 'bg-white/10'
-                }`}
-              />
+
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-1.5">
+              {CARDS.map((card, idx) => (
+                <button
+                  key={card.id}
+                  type="button"
+                  aria-label={`Go to card ${card.num}`}
+                  onClick={() => setCardIndex(idx)}
+                  className={`h-1.5 rounded-[2px] transition-snap ${
+                    idx === cardIndex
+                      ? 'w-6 bg-[#C084FC]'
+                      : idx < cardIndex
+                        ? 'w-3 bg-[#A855F7]/60'
+                        : 'w-3 bg-[#1E1B29]'
+                  }`}
+                />
+              ))}
+            </div>
+            <span className="font-dot text-xs text-[#C084FC]">
+              {currentCard.num} / 0{CARDS.length}
+            </span>
+          </div>
+        </div>
+
+        {/* Swipeable Card Viewport */}
+        <div className="overflow-hidden">
+          <div
+            className="flex transition-transform duration-120 ease-snap"
+            style={{ transform: `translateX(-${cardIndex * 100}%)` }}
+          >
+            {CARDS.map((card) => (
+              <div key={card.id} className="w-full shrink-0 space-y-3">
+                <div>
+                  <div className="font-tech text-[10px] uppercase tracking-wider text-[#8E8A9E]">
+                    STEP {card.num} OF 03
+                  </div>
+                  <h2 className="font-dot text-base text-[#F4F4F5] mt-1">{card.title}</h2>
+                </div>
+
+                <div className="space-y-2.5">
+                  {card.items.map((item) => (
+                    <div
+                      key={item.label}
+                      className="rounded-[4px] border border-[#1E1B29] bg-[#000000] p-3.5 space-y-1"
+                    >
+                      <div className="font-tech text-[11px] uppercase tracking-wide text-[#C084FC]">
+                        {item.label}
+                      </div>
+                      <p className="text-xs text-[#F4F4F5] leading-relaxed">{item.text}</p>
+                    </div>
+                  ))}
+                </div>
+
+                {card.id === 'safety' && (
+                  <div className="space-y-3 pt-1">
+                    {/* Expandable Full Terms & Conditions Drawer */}
+                    <div className="rounded-[4px] border border-[#1E1B29] bg-[#000000]">
+                      <button
+                        type="button"
+                        onClick={() => setTermsExpanded((prev) => !prev)}
+                        className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-medium text-[#F4F4F5] hover:bg-[rgba(192,132,252,0.14)] transition-snap"
+                      >
+                        <span>Read Full Terms &amp; Conditions</span>
+                        {termsExpanded ? (
+                          <ChevronUp className="w-4 h-4 text-[#C084FC]" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4 text-[#8E8A9E]" />
+                        )}
+                      </button>
+
+                      {termsExpanded && (
+                        <div className="border-t border-[#1E1B29] p-3.5 space-y-3 max-h-48 overflow-y-auto">
+                          {TERMS_SECTIONS.map((sec) => (
+                            <div key={sec.heading} className="space-y-1">
+                              <div className="text-xs font-semibold text-[#F4F4F5]">
+                                {sec.heading}
+                              </div>
+                              <p className="text-xs text-[#8E8A9E] leading-relaxed">{sec.body}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Optional 18+ Toggle */}
+                    <label className="flex items-center justify-between gap-3 rounded-[4px] border border-[#1E1B29] bg-[#000000] px-3.5 py-3 cursor-pointer hover:border-[#A855F7] transition-snap">
+                      <span className="text-xs text-[#F4F4F5]">
+                        I confirm I am 18 or older — unlock Fling
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={confirm18Plus}
+                        onChange={(e) => setConfirm18Plus(e.target.checked)}
+                        className="h-4 w-4 rounded-[4px] border border-[#1E1B29] bg-[#0C0B10] accent-[#A855F7]"
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
             ))}
           </div>
         </div>
 
-        {step === 0 && (
-          <div className="space-y-6">
-            <div>
-              <label className="flex items-center gap-2 text-xs font-medium text-slate-300 mb-2">
-                <Globe className="w-4 h-4 text-violet-400" />
-                Preferred Language (localizes safety rules &amp; matching)
-              </label>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {SUPPORTED_LANGUAGES.map((lang) => (
-                  <button
-                    key={lang.code}
-                    type="button"
-                    onClick={() => setLanguage(lang.code)}
-                    className={`rounded-xl border px-3 py-2.5 text-left transition ${
-                      language === lang.code
-                        ? 'border-violet-500 bg-violet-500/15 text-white'
-                        : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-700'
-                    }`}
-                  >
-                    <div className="text-sm font-semibold">{lang.native}</div>
-                    <div className="text-[11px] opacity-75">{lang.label}</div>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Country / Region Flag
-                </label>
-                <select
-                  value={country}
-                  onChange={(e) => setCountry(e.target.value)}
-                  className="w-full rounded-xl bg-[#0B0E14]/90 border border-white/10 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400"
-                >
-                  {MY_COUNTRY_OPTIONS.map((c) => (
-                    <option key={c.code} value={c.code}>
-                      {c.flag} {c.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Avatar Badge Color
-                </label>
-                <div className="flex items-center gap-2.5 pt-1.5">
-                  {AVATAR_COLORS.map((color) => (
-                    <button
-                      key={color}
-                      type="button"
-                      onClick={() => setAvatarColor(color)}
-                      style={{ backgroundColor: color }}
-                      className={`h-8 w-8 rounded-full transition ${
-                        avatarColor === color
-                          ? 'ring-2 ring-white ring-offset-2 ring-offset-slate-900 scale-105'
-                          : 'opacity-70 hover:opacity-100'
-                      }`}
-                      aria-label={`Select color ${color}`}
-                    />
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div className="grid sm:grid-cols-2 gap-4 pt-2 border-t border-slate-800/80">
-              <div>
-                <label className="flex items-center gap-1.5 text-xs font-medium text-slate-300 mb-2">
-                  <Users className="w-3.5 h-3.5 text-violet-400" />
-                  My Gender
-                </label>
-                <div className="flex flex-wrap gap-2">
-                  {GENDER_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setGender(opt.id)}
-                      className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
-                        gender === opt.id
-                          ? 'border-violet-500 bg-violet-500/20 text-violet-100'
-                          : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-700'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <label className="flex items-center gap-1.5 text-xs font-medium text-slate-300 mb-2">
-                  <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-                  Looking to Chat With
-                </label>
-                <div className="flex flex-wrap gap-2">
-                  {SEEKING_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setSeekingGender(opt.id)}
-                      className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
-                        seekingGender === opt.id
-                          ? 'border-emerald-500 bg-emerald-500/20 text-emerald-100'
-                          : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-700'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {step === 1 && (
-          <div className="space-y-4">
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 flex gap-3">
-              <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-              <p className="text-xs text-amber-200 leading-relaxed">{rules.ageNotice}</p>
-            </div>
-
-            <div className="grid gap-3">
-              {[
-                {
-                  id: 'under_18',
-                  title: 'Under 18 (13–17 Youth Safe Space)',
-                  desc: 'Routes automatically to our text-only, AI-moderated Youth Support Queue with verified helplines.',
-                },
-                {
-                  id: '18-24',
-                  title: '18 – 24 (Young Adult)',
-                  desc: 'Full access to Moderated Icebreaker Rooms and Open Audio/Video Chat Rooms.',
-                },
-                {
-                  id: '25+',
-                  title: '25+ (Adult)',
-                  desc: 'Full access to Moderated Icebreaker Rooms and Open Audio/Video Chat Rooms.',
-                },
-              ].map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  onClick={() => setAgeGroup(option.id)}
-                  className={`rounded-xl border p-4 text-left transition ${
-                    ageGroup === option.id
-                      ? 'border-violet-500 bg-violet-500/15'
-                      : 'border-slate-800 bg-slate-950 hover:border-slate-700'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-semibold text-white">{option.title}</span>
-                    {ageGroup === option.id && (
-                      <CheckCircle2 className="w-4 h-4 text-violet-400" />
-                    )}
-                  </div>
-                  <p className="text-xs text-slate-400 mt-1">{option.desc}</p>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {step === 2 && (
-          <div className="space-y-5">
-            <div>
-              <label className="flex items-center gap-2 text-xs font-medium text-slate-300 mb-2">
-                <Sparkles className="w-4 h-4 text-violet-400" />
-                Select up to 5 conversation topics
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {INTEREST_OPTIONS.map((topic) => {
-                  const active = interests.includes(topic);
-                  return (
-                    <button
-                      key={topic}
-                      type="button"
-                      onClick={() => toggleInterest(topic)}
-                      className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
-                        active
-                          ? 'border-violet-500 bg-violet-500/20 text-violet-200'
-                          : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-700'
-                      }`}
-                    >
-                      {topic}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-800 bg-slate-950 p-4 space-y-3">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-                {rules.guidelinesTitle}
-              </h3>
-              <ul className="space-y-1.5 text-xs text-slate-400 list-disc pl-4">
-                {rules.rules.map((rule, idx) => (
-                  <li key={idx}>{rule}</li>
-                ))}
-              </ul>
-              <label className="flex items-start gap-2.5 pt-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={acceptedGuidelines}
-                  onChange={(e) => setAcceptedGuidelines(e.target.checked)}
-                  className="mt-0.5 rounded border-slate-700 bg-slate-900 text-violet-500 focus:ring-violet-500"
-                />
-                <span className="text-xs text-slate-200 font-medium">{rules.acceptLabel}</span>
-              </label>
-
-              <label className="flex items-start gap-2.5 pt-2 cursor-pointer border-t border-slate-800/80">
-                <input
-                  type="checkbox"
-                  checked={acceptedPolicy}
-                  onChange={(e) => setAcceptedPolicy(e.target.checked)}
-                  className="mt-0.5 rounded border-slate-700 bg-slate-900 text-violet-500 focus:ring-violet-500"
-                />
-                <span className="text-xs text-slate-200 leading-relaxed">
-                  I agree to the{' '}
-                  <a
-                    href="/terms"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-cyan-300 underline hover:text-cyan-200"
-                  >
-                    Terms of Service
-                  </a>
-                  ,{' '}
-                  <a
-                    href="/privacy"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-cyan-300 underline hover:text-cyan-200"
-                  >
-                    Privacy Policy
-                  </a>
-                  , and{' '}
-                  <a
-                    href="/safety"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-cyan-300 underline hover:text-cyan-200"
-                  >
-                    Safety Charter
-                  </a>
-                  . Connected sessions (including lobby, queue, and chat rooms) are subject to
-                  unannounced real-time safety moderator observation (camera/mic streams accessible
-                  only when granted by browser permissions).
-                </span>
-              </label>
-            </div>
-          </div>
-        )}
-
         {error && (
-          <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-300">
+          <div className="rounded-[4px] border border-[#F43F5E] bg-[#000000] px-3 py-2 text-xs text-[#F43F5E]">
             {error}
           </div>
         )}
 
-        <div className="flex items-center justify-between pt-2">
+        {/* Navigation Footer */}
+        <div className="flex items-center justify-between gap-3 pt-2 border-t border-[#1E1B29]">
           <button
             type="button"
-            disabled={step === 0}
-            onClick={() => setStep((s) => Math.max(0, s - 1))}
-            className="flex items-center gap-1.5 rounded-xl border border-slate-800 px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-30 transition"
+            disabled={cardIndex === 0 || submitting}
+            onClick={goBack}
+            className="amoled-btn disabled:opacity-35 px-3.5 py-2 text-xs font-medium flex items-center gap-1"
           >
-            <ChevronLeft className="w-4 h-4" />
+            <ChevronLeft className="w-3.5 h-3.5" />
             Back
           </button>
 
-          {step < steps.length - 1 ? (
+          {cardIndex < CARDS.length - 1 ? (
             <button
               type="button"
-              onClick={() => setStep((s) => Math.min(steps.length - 1, s + 1))}
-              className="flex items-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 px-5 py-2 text-xs font-semibold text-white transition"
+              onClick={goNext}
+              className="btn-accent px-4 py-2 text-xs flex items-center gap-1"
             >
               Next
-              <ChevronRight className="w-4 h-4" />
+              <ChevronRight className="w-3.5 h-3.5" />
             </button>
           ) : (
             <button
               type="button"
               disabled={submitting}
-              onClick={handleSubmit}
-              className="flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-5 py-2 text-xs font-semibold text-white transition"
+              onClick={handleAgreeAndEnter}
+              className="btn-accent disabled:opacity-50 px-4 py-2 text-xs"
             >
-              {submitting ? 'Saving...' : 'Accept & Enter'}
-              <CheckCircle2 className="w-4 h-4" />
+              {submitting ? 'Saving...' : 'Agree & Enter Hello Circle'}
             </button>
           )}
         </div>

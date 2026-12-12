@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ShieldCheck,
+  AlertTriangle,
+  Flag,
   HeartHandshake,
+  LogOut,
   PhoneCall,
   Send,
-  Flag,
-  LogOut,
-  AlertTriangle,
-  Sparkles,
+  ShieldCheck,
 } from 'lucide-react';
 import { getRulesForLanguage } from '../utils/i18nRules';
 import ReportModal from './ReportModal';
@@ -29,13 +28,12 @@ export default function UnderageSupportQueue({
 }) {
   const rules = getRulesForLanguage(user?.language || 'en');
   const [selectedTopic, setSelectedTopic] = useState(YOUTH_TOPICS[0]);
-  const [queueState, setQueueState] = useState('idle'); // idle | queued | matched
+  const [queueState, setQueueState] = useState('idle');
   const [roomData, setRoomData] = useState(null);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [alertBanner, setAlertBanner] = useState(null);
   const [reportOpen, setReportOpen] = useState(false);
-  const [ticketSaved, setTicketSaved] = useState(false);
   const messagesEndRef = useRef(null);
 
   useEffect(() => {
@@ -54,9 +52,7 @@ export default function UnderageSupportQueue({
         {
           id: 'sys-youth-welcome',
           system: true,
-          text: payload.isSolo
-            ? 'Connected to moderated Youth Safe Space (Youth Safety Guide). Text-only & PII-protected.'
-            : 'Connected to moderated Youth Safe Space with Stranger. Text-only & PII-protected.',
+          text: 'Connected to text-only Safe Space.',
         },
       ]);
       setAlertBanner(null);
@@ -66,7 +62,7 @@ export default function UnderageSupportQueue({
     const onPartnerLeft = () => {
       setMessages((prev) => [
         ...prev,
-        { id: `sys-${Date.now()}`, system: true, text: 'Your peer left the support room.' },
+        { id: `sys-${Date.now()}`, system: true, text: 'Partner disconnected.' },
       ]);
       setQueueState('idle');
       setRoomData(null);
@@ -87,24 +83,11 @@ export default function UnderageSupportQueue({
     };
   }, [socket]);
 
-  async function joinSupportQueue(soloMode = false) {
+  function joinSupportQueue(soloMode = false) {
     if (!socket) return;
     setAlertBanner(null);
-    try {
-      await fetch(`${apiUrl}/api/support/ticket`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ topic: selectedTopic }),
-      });
-      setTicketSaved(true);
-    } catch {
-      // non-blocking
-    }
     socket.emit('matchmaking:join', {
-      tier: 'underage_support',
+      mode: 'normal',
       topic: selectedTopic,
       soloMode,
     });
@@ -129,32 +112,26 @@ export default function UnderageSupportQueue({
   }
 
   return (
-    <div className="max-w-5xl mx-auto px-4 py-8 space-y-6">
-      <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 flex items-start gap-3">
-        <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+    <div className="flex-1 min-h-0 max-w-5xl w-full mx-auto px-4 py-4 flex flex-col gap-4 overflow-hidden">
+      <div className="amoled-panel p-3.5 flex items-start gap-3 shrink-0">
+        <ShieldCheck className="w-5 h-5 text-[#C084FC] shrink-0 mt-0.5" />
         <div>
-          <h2 className="text-sm font-bold text-emerald-200">
-            Youth Support Queue · Protected Routing Active
-          </h2>
-          <p className="text-xs text-emerald-100/80 mt-0.5">{rules.underageBanner}</p>
+          <h2 className="font-dot text-xs text-[#F4F4F5]">SAFE SPACE // TEXT ONLY</h2>
+          <p className="text-xs text-[#8E8A9E] mt-1">{rules.underageBanner}</p>
         </div>
       </div>
 
-      <div className="grid lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 rounded-2xl border border-slate-800 bg-slate-900/80 flex flex-col min-h-[480px]">
-          <div className="p-4 border-b border-slate-800 flex items-center justify-between">
+      <div className="flex-1 min-h-0 grid lg:grid-cols-3 gap-4 overflow-hidden">
+        <div className="lg:col-span-2 amoled-panel flex flex-col min-h-0 overflow-hidden">
+          <div className="p-3.5 border-b border-[#1E1B29] flex items-center justify-between shrink-0">
             <div className="flex items-center gap-2.5">
-              <HeartHandshake className="w-5 h-5 text-emerald-400" />
+              <HeartHandshake className="w-4 h-4 text-[#C084FC]" />
               <div>
-                <h3 className="text-sm font-bold text-white">
-                  {queueState === 'matched'
-                    ? roomData?.isSolo
-                      ? 'Chatting with Youth Safety Guide'
-                      : 'Chatting with Stranger'
-                    : 'Moderated Youth Peer Support'}
+                <h3 className="text-sm font-semibold text-[#F4F4F5]">
+                  {queueState === 'matched' ? 'Active Chat' : 'Peer Support'}
                 </h3>
-                <p className="text-[11px] text-slate-400">
-                  Topic: {selectedTopic} · {presence?.queues?.underage_support ?? 0} peers waiting
+                <p className="text-[11px] text-[#8E8A9E]">
+                  Topic: {selectedTopic} · {presence?.queues?.normal ?? 0} waiting
                 </p>
               </div>
             </div>
@@ -165,7 +142,7 @@ export default function UnderageSupportQueue({
                   <button
                     type="button"
                     onClick={() => setReportOpen(true)}
-                    className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20 flex items-center gap-1"
+                    className="rounded-[4px] border border-[#F43F5E] bg-[#000000] px-2.5 py-1.5 text-xs text-[#F43F5E] flex items-center gap-1"
                   >
                     <Flag className="w-3.5 h-3.5" />
                     Report
@@ -174,7 +151,7 @@ export default function UnderageSupportQueue({
                 <button
                   type="button"
                   onClick={leaveSupportRoom}
-                  className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800 flex items-center gap-1"
+                  className="amoled-btn px-2.5 py-1.5 text-xs flex items-center gap-1"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   Leave
@@ -185,11 +162,10 @@ export default function UnderageSupportQueue({
 
           {queueState === 'idle' && (
             <div className="flex-1 p-6 flex flex-col justify-center items-center text-center space-y-5">
-              <div className="max-w-md space-y-3">
-                <h4 className="text-lg font-bold text-white">Choose a Safe Topic</h4>
-                <p className="text-xs text-slate-400">
-                  Connect with another verified youth peer in a text-only AI-protected room, or
-                  start a guided reflection session immediately.
+              <div className="max-w-md space-y-2">
+                <h4 className="font-dot text-sm text-[#F4F4F5]">CHOOSE A TOPIC</h4>
+                <p className="text-xs text-[#8E8A9E]">
+                  Connect in a text-only space.
                 </p>
               </div>
 
@@ -199,10 +175,10 @@ export default function UnderageSupportQueue({
                     key={topic}
                     type="button"
                     onClick={() => setSelectedTopic(topic)}
-                    className={`rounded-full border px-3.5 py-1.5 text-xs font-medium transition ${
+                    className={`rounded-[4px] border px-3 py-1.5 text-xs font-medium transition-snap ${
                       selectedTopic === topic
-                        ? 'border-emerald-500 bg-emerald-500/20 text-emerald-200'
-                        : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-700'
+                        ? 'border-[#C084FC] bg-[rgba(192,132,252,0.14)] text-[#F4F4F5]'
+                        : 'border-[#1E1B29] bg-[#000000] text-[#8E8A9E] hover:text-[#F4F4F5]'
                     }`}
                   >
                     {topic}
@@ -210,76 +186,39 @@ export default function UnderageSupportQueue({
                 ))}
               </div>
 
-              <div className="flex flex-wrap justify-center gap-3 pt-2">
-                <button
-                  type="button"
-                  disabled={!connected}
-                  onClick={() => joinSupportQueue(false)}
-                  className="rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-5 py-2.5 text-sm font-semibold text-white transition"
-                >
-                  Join Youth Support Queue
-                </button>
-                <button
-                  type="button"
-                  disabled={!connected}
-                  onClick={() => joinSupportQueue(true)}
-                  className="rounded-xl border border-slate-700 hover:bg-slate-800 disabled:opacity-50 px-4 py-2.5 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition"
-                >
-                  <Sparkles className="w-4 h-4 text-emerald-400" />
-                  Talk with Safety Guide Now
-                </button>
-              </div>
-              {ticketSaved && (
-                <p className="text-[11px] text-emerald-400">
-                  Support queue request logged safely.
-                </p>
-              )}
+              <button
+                type="button"
+                disabled={!connected}
+                onClick={() => joinSupportQueue(false)}
+                className="btn-accent disabled:opacity-50 px-5 py-2.5 text-xs"
+              >
+                Start Text Chat
+              </button>
             </div>
           )}
 
           {queueState === 'queued' && (
             <div className="flex-1 p-8 flex flex-col items-center justify-center text-center space-y-4">
-              <div className="h-12 w-12 rounded-full border-2 border-emerald-500 border-t-transparent animate-spin" />
-              <div>
-                <h4 className="text-base font-semibold text-white">
-                  Finding a verified youth peer...
-                </h4>
-                <p className="text-xs text-slate-400 mt-1">
-                  Topic: {selectedTopic}. Only age-verified peers in the support queue can match here.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => joinSupportQueue(true)}
-                className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs font-medium text-emerald-200 hover:bg-emerald-500/20"
-              >
-                Switch to Guided Reflection Mode
-              </button>
+              <div className="h-10 w-10 rounded-full border-2 border-[#C084FC] border-t-transparent animate-spin" />
+              <div className="text-xs text-[#8E8A9E]">Finding peer...</div>
             </div>
           )}
 
           {queueState === 'matched' && (
             <>
               {alertBanner && (
-                <div className="mx-4 mt-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200 flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                  <div>
-                    <p className="font-semibold">{alertBanner.reason}</p>
-                    {alertBanner.supportResources && (
-                      <p className="mt-1 text-amber-100/90">
-                        {alertBanner.supportResources.title} — see verified helplines on the right.
-                      </p>
-                    )}
-                  </div>
+                <div className="mx-4 mt-3 rounded-[4px] border border-[#F43F5E] bg-[#000000] p-3 text-xs text-[#F4F4F5] flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-[#F43F5E] shrink-0 mt-0.5" />
+                  <span>{alertBanner.reason}</span>
                 </div>
               )}
 
-              <div className="flex-1 p-4 overflow-y-auto space-y-3 max-h-[340px]">
+              <div className="flex-1 min-h-0 p-4 overflow-y-auto space-y-3">
                 {messages.map((msg) =>
                   msg.system ? (
                     <div
                       key={msg.id}
-                      className="text-center text-[11px] text-slate-400 bg-slate-950/70 rounded-lg py-1.5 px-3"
+                      className="text-center text-[11px] text-[#8E8A9E] bg-[#000000] border border-[#1E1B29] rounded-[4px] py-1.5 px-3"
                     >
                       {msg.text}
                     </div>
@@ -287,21 +226,17 @@ export default function UnderageSupportQueue({
                     <div
                       key={msg.id}
                       className={`flex flex-col ${
-                        msg.senderId === user.id ? 'items-end' : 'items-start'
+                        msg.senderId === user?.id ? 'items-end' : 'items-start'
                       }`}
                     >
-                      <span className="text-[11px] text-slate-400 mb-1">
-                        {msg.senderId === user.id
-                          ? 'You'
-                          : msg.isGuide
-                            ? 'Youth Safety Guide'
-                            : 'Stranger'}
+                      <span className="text-[10px] font-tech text-[#8E8A9E] mb-1">
+                        {msg.senderId === user?.id ? 'YOU' : 'PARTNER'}
                       </span>
                       <div
-                        className={`max-w-[80%] rounded-2xl px-3.5 py-2 text-sm ${
-                          msg.senderId === user.id
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-slate-800 text-slate-100'
+                        className={`max-w-[80%] rounded-[4px] px-3 py-2 text-sm border ${
+                          msg.senderId === user?.id
+                            ? 'bg-[rgba(192,132,252,0.14)] border-[#C084FC] text-[#F4F4F5]'
+                            : 'bg-[#000000] border-[#1E1B29] text-[#F4F4F5]'
                         }`}
                       >
                         {msg.text}
@@ -312,44 +247,39 @@ export default function UnderageSupportQueue({
                 <div ref={messagesEndRef} />
               </div>
 
-              <form onSubmit={sendMessage} className="p-3 border-t border-slate-800 flex gap-2">
+              <form onSubmit={sendMessage} className="p-3 border-t border-[#1E1B29] flex gap-2 shrink-0">
                 <input
                   type="text"
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
-                  placeholder="Share respectfully (PII & links are auto-protected)..."
-                  className="flex-1 rounded-xl bg-slate-950 border border-slate-800 px-3.5 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                  placeholder="Type a message..."
+                  className="flex-1 rounded-[4px] bg-[#000000] border border-[#1E1B29] px-3 py-2 text-sm text-[#F4F4F5] placeholder:text-[#8E8A9E] focus:outline-none focus:border-[#C084FC]"
                 />
                 <button
                   type="submit"
-                  className="rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-white flex items-center gap-1.5 text-sm font-medium"
+                  className="btn-accent px-4 py-2 flex items-center gap-1.5 text-xs"
                 >
-                  <Send className="w-4 h-4" />
+                  <Send className="w-3.5 h-3.5" />
                 </button>
               </form>
             </>
           )}
         </div>
 
-        <aside className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4 h-fit">
-          <div className="flex items-center gap-2 text-emerald-400">
+        <aside className="amoled-panel p-4 space-y-3 overflow-y-auto">
+          <div className="flex items-center gap-2 text-[#C084FC]">
             <PhoneCall className="w-4 h-4" />
-            <h3 className="text-sm font-bold text-white">Verified Youth Helplines</h3>
+            <h3 className="font-dot text-xs text-[#F4F4F5]">HELPLINES</h3>
           </div>
-          <p className="text-xs text-slate-400">
-            Free, confidential support from trained counselors is available 24/7:
-          </p>
-          <div className="space-y-2.5">
+          <div className="space-y-2">
             {rules.helplines.map((line, idx) => (
               <div
                 key={idx}
-                className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs"
+                className="rounded-[4px] border border-[#1E1B29] bg-[#000000] p-3 text-xs"
               >
-                <div className="text-[11px] uppercase tracking-wider text-emerald-400 font-semibold">
-                  {line.region}
-                </div>
-                <div className="font-semibold text-white mt-0.5">{line.name}</div>
-                <div className="text-slate-300 mt-0.5">{line.info}</div>
+                <div className="font-tech text-[10px] uppercase text-[#C084FC]">{line.region}</div>
+                <div className="font-semibold text-[#F4F4F5] mt-0.5">{line.name}</div>
+                <div className="text-[#8E8A9E] mt-0.5">{line.info}</div>
               </div>
             ))}
           </div>
@@ -363,7 +293,7 @@ export default function UnderageSupportQueue({
         token={token}
         partner={roomData?.partner}
         roomId={roomData?.roomId}
-        roomType="underage_support"
+        roomType="normal"
         recentMessages={messages}
         onSubmitted={() => leaveSupportRoom()}
       />

@@ -18,37 +18,13 @@ const base64UrlDecode = (input) => {
   return Buffer.from(padded + '='.repeat(padLen), 'base64').toString('utf8');
 };
 
-/**
- * Signs a lightweight HMAC-SHA256 session token (JWT-compatible structure)
- * using Node's built-in crypto so no extra paid service or dependency is required.
- */
-function signSessionToken(payload, ttlSeconds = 60 * 60 * 24 * 7) {
-  const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
-  const now = Math.floor(Date.now() / 1000);
-  const body = base64UrlEncode(
-    JSON.stringify({
-      ...payload,
-      iat: now,
-      exp: now + ttlSeconds,
-    })
-  );
-  const signature = crypto
-    .createHmac('sha256', config.sessionSecret)
-    .update(`${header}.${body}`)
-    .digest('base64')
-    .replace(/=/g, '')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_');
-  return `${header}.${body}.${signature}`;
-}
-
-function verifySessionToken(token) {
-  if (!token || typeof token !== 'string') return null;
+function verifyHs256Jwt(token, secret) {
+  if (!token || !secret || typeof token !== 'string') return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [header, body, sig] = parts;
   const expectedSig = crypto
-    .createHmac('sha256', config.sessionSecret)
+    .createHmac('sha256', secret)
     .update(`${header}.${body}`)
     .digest('base64')
     .replace(/=/g, '')
@@ -70,6 +46,30 @@ function verifySessionToken(token) {
   } catch {
     return null;
   }
+}
+
+function signSessionToken(payload, ttlSeconds = 60 * 60 * 24 * 7) {
+  const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const now = Math.floor(Date.now() / 1000);
+  const body = base64UrlEncode(
+    JSON.stringify({
+      ...payload,
+      iat: now,
+      exp: now + ttlSeconds,
+    })
+  );
+  const signature = crypto
+    .createHmac('sha256', config.sessionSecret)
+    .update(`${header}.${body}`)
+    .digest('base64')
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+  return `${header}.${body}.${signature}`;
+}
+
+function verifySessionToken(token) {
+  return verifyHs256Jwt(token, config.sessionSecret);
 }
 
 async function verifyGoogleIdToken(idToken) {
@@ -95,10 +95,6 @@ async function verifyGoogleIdToken(idToken) {
 
 const TELEGRAM_AUTH_MAX_AGE_SECONDS = 60 * 60 * 24;
 
-/**
- * Validates Telegram Mini App `initData` using HMAC-SHA256 per Telegram's
- * WebApp verification specification and rejects signatures older than 24 hours.
- */
 function verifyTelegramInitData(initData, botToken = config.telegramBotToken) {
   if (!botToken) {
     const err = new Error('Telegram login not configured yet');
@@ -186,11 +182,51 @@ function verifyTelegramInitData(initData, botToken = config.telegramBotToken) {
 }
 
 async function resolveUserFromToken(token) {
-  const decoded = verifySessionToken(token);
-  if (!decoded || !decoded.userId) return null;
-  const user = await storage.getUser(decoded.userId);
-  if (!user) return null;
-  return user;
+  if (!token || typeof token !== 'string') return null;
+
+  // 1. Local fallback HMAC session token (Google / Telegram / Demo dev)
+  const localDecoded = verifySessionToken(token);
+  if (localDecoded && localDecoded.userId) {
+    const existing = await storage.getUser(localDecoded.userId);
+    if (existing) return existing;
+    if (localDecoded.email) {
+      return storage.hydrateProfile({
+        id: localDecoded.userId,
+        email: localDecoded.email,
+        authProvider: localDecoded.provider || 'local',
+      });
+    }
+    return null;
+  }
+
+  // 2. Supabase Auth JWT verification via Supabase Auth API
+  if (storage.isSupabaseAuthEnabled()) {
+    const supaUser = await storage.verifySupabaseUser(token);
+    if (supaUser && supaUser.id) {
+      return storage.hydrateProfile({
+        id: supaUser.id,
+        email: supaUser.email,
+        name: supaUser.name,
+        avatar: supaUser.avatar,
+        authProvider: supaUser.authProvider || 'supabase',
+      });
+    }
+  }
+
+  // 3. Offline Supabase HS256 JWT verification if SUPABASE_JWT_SECRET is provided
+  if (config.supabaseJwtSecret) {
+    const supaDecoded = verifyHs256Jwt(token, config.supabaseJwtSecret);
+    if (supaDecoded && supaDecoded.sub && supaDecoded.email) {
+      return storage.hydrateProfile({
+        id: supaDecoded.sub,
+        email: supaDecoded.email,
+        name: supaDecoded.user_metadata?.full_name || supaDecoded.user_metadata?.name,
+        authProvider: 'supabase',
+      });
+    }
+  }
+
+  return null;
 }
 
 async function requireAuth(req, res, next) {
@@ -204,31 +240,27 @@ async function requireAuth(req, res, next) {
     if (!user) {
       return res.status(401).json({ error: 'Invalid or expired session token' });
     }
-    if (user.status === 'banned') {
-      return res.status(403).json({ error: 'Account is suspended due to safety policy violations' });
+    if (user.is_banned === true || user.status === 'banned') {
+      return res.status(403).json({ error: 'Account is banned.' });
     }
     req.user = user;
     next();
-  } catch (err) {
+  } catch {
     return res.status(401).json({ error: 'Authentication failed' });
   }
 }
 
+/**
+ * Admin identification is strictly bound to email === 'cmnaveeen@gmail.com'.
+ */
 function isAdminUser(user) {
   if (!user) return false;
-  if (String(user.id || '').startsWith('tg_') || user.authProvider === 'telegram') {
-    const tgId = String(user.telegramId || String(user.id || '').slice(3)).toLowerCase();
-    return Boolean(tgId && config.adminTelegramIds.includes(tgId));
-  }
-  const email = (user.email || '').toLowerCase();
-  if (storage.isAdminEmailCached(email) || config.adminEmails.includes(email)) return true;
-  if (config.allowDemoAuth && user.role === 'admin') return true;
-  return false;
+  return String(user.email || '').trim().toLowerCase() === config.adminEmail;
 }
 
 function requireAdmin(req, res, next) {
   if (!isAdminUser(req.user)) {
-    return res.status(403).json({ error: 'Admin privileges required (ADMIN_EMAILS)' });
+    return res.status(403).json({ error: 'Admin access restricted to authorized administrator.' });
   }
   next();
 }
@@ -249,13 +281,13 @@ async function verifySocketAuth(socket, next) {
     if (!user) {
       return next(new Error('Unauthorized: invalid session'));
     }
-    if (user.status === 'banned') {
-      return next(new Error('Forbidden: account suspended'));
+    if (user.is_banned === true || user.status === 'banned') {
+      return next(new Error('Forbidden: account banned'));
     }
 
     socket.user = user;
     next();
-  } catch (err) {
+  } catch {
     next(new Error('Unauthorized socket connection'));
   }
 }
@@ -265,6 +297,7 @@ module.exports = {
   verifySessionToken,
   verifyGoogleIdToken,
   verifyTelegramInitData,
+  resolveUserFromToken,
   requireAuth,
   requireAdmin,
   isAdminUser,

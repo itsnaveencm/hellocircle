@@ -1,40 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Shield,
-  RefreshCw,
-  CheckCircle,
-  XCircle,
-  Ban,
-  AlertTriangle,
-  Users,
   Activity,
-  Search,
-  MessageSquare,
-  StopCircle,
+  AlertTriangle,
+  Ban,
   Eye,
   EyeOff,
-  Video,
-  VideoOff,
   Mic,
   MicOff,
+  Radio,
+  RefreshCw,
+  Search,
+  Shield,
+  Terminal,
+  UserPlus,
+  Users,
+  UserX,
+  Video,
+  VideoOff,
   Volume2,
   VolumeX,
-  HeartHandshake,
-  Radio,
-  Flag,
-  Megaphone,
-  Send,
-  Download,
-  Clock,
-  Globe,
-  PlugZap,
-  X,
 } from 'lucide-react';
 import { DEFAULT_ICE_SERVERS } from '../hooks/useSocket';
 
-function formatDuration(isoTimestamp, nowMs) {
-  if (!isoTimestamp) return '00:00';
-  const start = new Date(isoTimestamp).getTime();
+const ADMIN_EMAIL = 'cmnaveeen@gmail.com';
+const FONT_HEADER = "font-['Space_Mono',ui-monospace,SFMono-Regular,Menlo,monospace]";
+const FONT_BODY = "font-['Inter',system-ui,-apple-system,sans-serif]";
+const TRANSITION_120 = 'transition-colors duration-[120ms] ease-[cubic-bezier(0.2,0,0,1)]';
+
+function formatDuration(timestamp, nowMs) {
+  if (!timestamp) return '00:00';
+  const start = typeof timestamp === 'number' ? timestamp : new Date(timestamp).getTime();
   if (!Number.isFinite(start)) return '00:00';
   const totalSec = Math.max(0, Math.floor((nowMs - start) / 1000));
   const hrs = Math.floor(totalSec / 3600);
@@ -44,369 +39,116 @@ function formatDuration(isoTimestamp, nowMs) {
   return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
 }
 
-const ROSTER_STATUS_META = {
-  lobby: {
-    label: 'In Lobby',
-    cls: 'bg-slate-800/90 border-white/15 text-slate-200',
-  },
-  searching: {
-    label: 'Searching Queue',
-    cls: 'bg-amber-500/20 border-amber-400/40 text-amber-200',
-  },
-  'in-room': {
-    label: 'In Room',
-    cls: 'bg-teal-500/20 border-teal-400/40 text-teal-200',
-  },
-};
-
-function SilentWatchModal({
-  watch,
-  onClose,
-  onToggleMute,
-  onModerationAction,
-  actionBusy,
-}) {
-  const videoRef = useRef(null);
-  const [note, setNote] = useState('');
-
-  useEffect(() => {
-    if (videoRef.current) {
-      videoRef.current.srcObject = watch?.stream || null;
-    }
-  }, [watch?.stream]);
-
-  if (!watch) return null;
-
-  const session = watch.snapshot?.session || watch.session || {};
-  const profile = watch.snapshot?.profile || {};
-  const clientState = session.clientState || {};
-  const recentMessages = watch.snapshot?.recentMessages || [];
-  const reports = watch.snapshot?.reports || [];
-  const aiLogs = watch.snapshot?.aiLogs || [];
-  const statusMeta = ROSTER_STATUS_META[session.status] || ROSTER_STATUS_META.lobby;
-  const isProtected = Boolean(session.isProtectedAdmin || profile.role === 'admin');
-  const activeGame = watch.snapshot?.activeGame || clientState.activeGame || null;
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
-      <div className="w-full max-w-5xl glass-panel-strong border border-white/15 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
-        {/* Modal Header */}
-        <div className="px-5 py-3.5 border-b border-white/10 bg-[#0B0E14]/80 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="h-9 w-9 rounded-full bg-teal-500/20 border border-cyan-400/40 flex items-center justify-center text-cyan-300 shrink-0">
-              <Eye className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-sm font-bold text-white truncate">
-                  Silent Watch · {session.name || profile.alias || 'User'}
-                </h3>
-                <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${statusMeta.cls}`}>
-                  {statusMeta.label}
-                </span>
-                <span className="rounded-full bg-white/5 border border-white/10 px-2 py-0.5 text-[10px] font-semibold text-cyan-200">
-                  {session.authProvider === 'telegram' ? 'Telegram' : 'Web'}
-                </span>
-                <span
-                  className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                    session.isPublicCamOn
-                      ? 'bg-teal-500/20 border-teal-400/40 text-teal-200'
-                      : 'bg-slate-500/20 border-slate-400/30 text-slate-300'
-                  }`}
-                >
-                  Public Cam: {session.isPublicCamOn ? 'On' : 'Off'}
-                </span>
-                <span
-                  className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                    session.hasHardwareStream
-                      ? 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200'
-                      : 'bg-amber-500/15 border-amber-400/30 text-amber-200'
-                  }`}
-                >
-                  {session.hasHardwareStream
-                    ? 'Hardware Cam Live'
-                    : session.permissionDenied
-                    ? 'Cam Denied'
-                    : 'No Hardware Cam'}
-                </span>
-                {isProtected && (
-                  <span className="rounded-full bg-amber-500/20 border border-amber-400/40 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
-                    Protected Owner
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-400 truncate">
-                {session.userId} · {session.email} · Stealth receive-only (0 client indicators)
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            className="glass-pill hover:bg-white/10 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-200 flex items-center gap-1.5"
-          >
-            <X className="w-4 h-4" />
-            Close Monitor
-          </button>
-        </div>
-
-        {/* Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-5 grid lg:grid-cols-12 gap-5">
-          {/* Left: Live Video / Metadata Fallback + Direct Moderation */}
-          <div className="lg:col-span-6 space-y-4">
-            <div className="rounded-2xl border border-white/10 bg-[#0B0E14] overflow-hidden">
-              <div className="px-3.5 py-2 border-b border-white/10 flex items-center justify-between text-[11px]">
-                <span className="font-semibold text-cyan-300 flex items-center gap-1.5">
-                  <Radio className="w-3.5 h-3.5 animate-pulse" />
-                  {watch.streamStatus || 'Connecting...'}
-                </span>
-                <button
-                  type="button"
-                  onClick={onToggleMute}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold border flex items-center gap-1 transition ${
-                    watch.muted
-                      ? 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
-                      : 'bg-teal-500/20 border-teal-400/45 text-teal-200'
-                  }`}
-                >
-                  {watch.muted ? (
-                    <>
-                      <Volume2 className="w-3.5 h-3.5" />
-                      Unmute Audio
-                    </>
-                  ) : (
-                    <>
-                      <VolumeX className="w-3.5 h-3.5" />
-                      Mute Audio
-                    </>
-                  )}
-                </button>
-              </div>
-
-              <div className="relative aspect-video bg-[#07090E] flex items-center justify-center">
-                <video
-                  ref={videoRef}
-                  autoPlay
-                  playsInline
-                  muted={watch.muted}
-                  className="w-full h-full object-cover"
-                />
-                {!watch.stream && (
-                  <div className="absolute inset-0 p-5 flex flex-col items-center justify-center text-center space-y-2">
-                    <VideoOff className="w-7 h-7 text-slate-500" />
-                    <div className="text-xs font-semibold text-slate-200">
-                      {session.hasHardwareStream || session.cameraEnabled
-                        ? 'Establishing silent WebRTC feed...'
-                        : 'No Hardware Camera — Streaming Live Telemetry'}
-                    </div>
-                    <div className="text-[11px] text-slate-400">
-                      Page: <span className="text-cyan-300">{clientState.page || session.status}</span>
-                      {session.roomId ? ` · Room ${session.roomId}` : ''}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Direct Moderation Controls inside Monitor */}
-            <div className="glass-panel p-4 space-y-3">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
-                Direct Safety Moderation
-              </div>
-              <input
-                type="text"
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder="Optional warning / disconnect / suspension reason..."
-                className="w-full rounded-xl bg-[#0B0E14]/90 border border-white/10 px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
-              />
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={actionBusy}
-                  onClick={() => onModerationAction(session.userId, 'warn', note)}
-                  className="rounded-xl bg-amber-500/20 border border-amber-400/40 hover:bg-amber-500/30 disabled:opacity-40 px-3 py-2 text-xs font-semibold text-amber-200 flex items-center gap-1.5"
-                >
-                  <AlertTriangle className="w-3.5 h-3.5" />
-                  Send Warning
-                </button>
-                <button
-                  type="button"
-                  disabled={actionBusy || isProtected}
-                  title={isProtected ? 'ADMIN_EMAILS accounts cannot be kicked' : 'Force disconnect user'}
-                  onClick={() => onModerationAction(session.userId, 'force_disconnect', note)}
-                  className="rounded-xl bg-indigo-500/20 border border-indigo-400/40 hover:bg-indigo-500/30 disabled:opacity-40 disabled:cursor-not-allowed px-3 py-2 text-xs font-semibold text-indigo-200 flex items-center gap-1.5"
-                >
-                  <PlugZap className="w-3.5 h-3.5" />
-                  Force Disconnect
-                </button>
-                <button
-                  type="button"
-                  disabled={actionBusy || isProtected}
-                  title={isProtected ? 'ADMIN_EMAILS accounts cannot be suspended' : 'Suspend user account'}
-                  onClick={() => onModerationAction(session.userId, 'suspend', note)}
-                  className="rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed px-3 py-2 text-xs font-semibold text-white flex items-center gap-1.5"
-                >
-                  <Ban className="w-3.5 h-3.5" />
-                  Suspend Account
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Right: Live Metadata, Chat Transcript & Strikes */}
-          <div className="lg:col-span-6 space-y-4">
-            <div className="glass-panel p-4 space-y-2.5 text-xs">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
-                Real-Time Activity &amp; Filter Telemetry
-              </div>
-              <div className="grid grid-cols-2 gap-2.5 text-[11px]">
-                <div className="rounded-xl bg-white/[0.03] border border-white/10 p-2.5">
-                  <span className="text-slate-400">Page / Queue:</span>
-                  <div className="font-semibold text-white mt-0.5">
-                    {clientState.page || session.status}
-                  </div>
-                </div>
-                <div className="rounded-xl bg-white/[0.03] border border-white/10 p-2.5">
-                  <span className="text-slate-400">Media State:</span>
-                  <div className="font-semibold text-white mt-0.5">
-                    Hardware {session.hasHardwareStream ? 'LIVE' : session.permissionDenied ? 'DENIED' : 'OFF'} · Public Cam {session.isPublicCamOn ? 'ON' : 'OFF'} · Mic {session.isPublicMicOn || session.micEnabled ? 'ON' : 'OFF'}
-                  </div>
-                </div>
-                <div className="rounded-xl bg-white/[0.03] border border-white/10 p-2.5">
-                  <span className="text-slate-400">Filters:</span>
-                  <div className="font-semibold text-white mt-0.5">
-                    Seek {clientState.seekingGender || 'everyone'} · {clientState.seekingCountry || 'GLOBAL'} ({(clientState.language || 'en').toUpperCase()})
-                  </div>
-                </div>
-                <div className="rounded-xl bg-white/[0.03] border border-white/10 p-2.5">
-                  <span className="text-slate-400">Safety Standing:</span>
-                  <div className="font-semibold text-white mt-0.5">
-                    Trust {profile.trustScore ?? 100} · Warnings {profile.warnings ?? session.warningCount ?? 0}
-                  </div>
-                </div>
-              </div>
-              {Array.isArray(clientState.interests) && clientState.interests.length > 0 && (
-                <div className="flex flex-wrap gap-1 pt-1">
-                  {clientState.interests.map((tag) => (
-                    <span
-                      key={tag}
-                      className="rounded-full bg-teal-500/15 border border-teal-400/30 px-2 py-0.5 text-[10px] text-teal-200"
-                    >
-                      {tag}
-                    </span>
-                  ))}
-                </div>
-              )}
-              {activeGame && (
-                <div className="rounded-xl bg-violet-500/15 border border-violet-400/35 px-3 py-2 text-[11px] text-violet-100">
-                  Active Mini-Game: <strong>{activeGame.type}</strong> (Round {activeGame.round || 1})
-                </div>
-              )}
-            </div>
-
-            <div className="glass-panel p-4 space-y-2">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
-                Live Chat Transcript ({recentMessages.length})
-              </div>
-              <div className="max-h-40 overflow-y-auto space-y-1.5 text-xs">
-                {recentMessages.length === 0 ? (
-                  <p className="text-slate-500 text-[11px]">No room messages in current session.</p>
-                ) : (
-                  recentMessages.map((m) => (
-                    <div key={m.id} className="rounded-lg bg-white/[0.04] border border-white/10 px-2.5 py-1.5">
-                      <span className="font-semibold text-cyan-200">{m.senderAlias}: </span>
-                      <span className="text-slate-200">{m.text}</span>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-
-            <div className="glass-panel p-4 space-y-2">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
-                Strike &amp; Report History ({reports.length} reports · {aiLogs.length} AI flags)
-              </div>
-              <div className="max-h-32 overflow-y-auto space-y-1.5 text-[11px]">
-                {reports.length === 0 && aiLogs.length === 0 ? (
-                  <p className="text-slate-500">Clean record — no reports or AI flags.</p>
-                ) : (
-                  <>
-                    {reports.slice(0, 5).map((r) => (
-                      <div key={r.id} className="rounded-lg bg-rose-500/10 border border-rose-400/30 px-2.5 py-1.5 text-rose-200">
-                        Report [{r.category}] ({r.status}): {r.details || 'No details'}
-                      </div>
-                    ))}
-                    {aiLogs.slice(0, 5).map((l) => (
-                      <div key={l.id} className="rounded-lg bg-amber-500/10 border border-amber-400/30 px-2.5 py-1.5 text-amber-200">
-                        AI Flag [{(l.categories || []).join(', ')}]: {l.excerpt || l.reason}
-                      </div>
-                    ))}
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
+function normalizeQueueIds(queueList) {
+  if (!Array.isArray(queueList)) return [];
+  return queueList
+    .map((entry) => (typeof entry === 'string' ? entry : entry?.socketId))
+    .filter(Boolean);
 }
 
-function escapeCsvField(value) {
-  const str = String(value ?? '');
-  if (/[",\n\r]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
+function resolveParticipant(entry, usersBySocketId) {
+  if (typeof entry === 'string') {
+    return (
+      usersBySocketId.get(entry) || {
+        socketId: entry,
+        userId: entry,
+        email: entry,
+        camOn: false,
+        micOn: false,
+      }
+    );
   }
-  return str;
+  if (entry && typeof entry === 'object') {
+    const live = entry.socketId ? usersBySocketId.get(entry.socketId) : null;
+    return {
+      ...(live || {}),
+      ...entry,
+    };
+  }
+  return null;
 }
 
-function downloadCsv(filename, headers, rows) {
-  const lines = [
-    headers.map(escapeCsvField).join(','),
-    ...rows.map((row) => row.map(escapeCsvField).join(',')),
-  ];
-  const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.setAttribute('download', filename);
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+function getStatusDisplay(status) {
+  if (status === 'in-call') {
+    return {
+      label: 'In Call',
+      cls: 'border-[#34D399]/50 bg-[#34D399]/10 text-[#34D399]',
+      dotCls: 'bg-[#34D399]',
+    };
+  }
+  if (status === 'queue') {
+    return {
+      label: 'Waiting in Queue',
+      cls: 'border-[#C084FC]/50 bg-[#C084FC]/10 text-[#D8B4FE]',
+      dotCls: 'bg-[#C084FC]',
+    };
+  }
+  return {
+    label: 'Idle',
+    cls: 'border-[#1E1B29] bg-[#000000] text-[#D8B4FE]/75',
+    dotCls: 'bg-[#D8B4FE]/50',
+  };
+}
+
+function getModeDisplay(mode) {
+  if (mode === 'fling') {
+    return {
+      label: 'Fling 18+',
+      cls: 'border-[#A855F7]/60 bg-[#A855F7]/15 text-[#D8B4FE]',
+    };
+  }
+  if (mode === 'normal') {
+    return {
+      label: 'Normal',
+      cls: 'border-[#C084FC]/50 bg-[#C084FC]/10 text-[#C084FC]',
+    };
+  }
+  return {
+    label: 'Lobby',
+    cls: 'border-[#1E1B29] bg-[#000000] text-[#D8B4FE]/60',
+  };
 }
 
 function ObserverVideoFeed({ feed, roleLabel, onToggleMute }) {
   const videoRef = useRef(null);
 
   useEffect(() => {
-    if (videoRef.current) {
-      videoRef.current.srcObject = feed.stream || null;
+    const el = videoRef.current;
+    if (!el) return;
+    el.srcObject = feed?.stream || null;
+    if (feed?.stream) {
+      el.play?.().catch(() => {});
     }
-  }, [feed.stream]);
+  }, [feed?.stream]);
 
   const statusTone =
     feed.status === 'Live'
-      ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
-      : feed.status === 'No Media'
-        ? 'bg-slate-800 border-slate-700 text-slate-300'
-        : 'bg-amber-500/20 border-amber-500/40 text-amber-300';
+      ? 'border-[#34D399]/60 bg-[#34D399]/10 text-[#34D399]'
+      : feed.status === 'No Media' || feed.status === 'Disconnected'
+        ? 'border-[#F43F5E]/50 bg-[#F43F5E]/10 text-[#F43F5E]'
+        : 'border-[#C084FC]/50 bg-[#C084FC]/10 text-[#D8B4FE]';
 
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-950 overflow-hidden flex flex-col">
-      <div className="px-3 py-2 border-b border-slate-800 flex items-center justify-between gap-2 text-[11px]">
-        <div className="min-w-0">
-          <span className="text-slate-400 mr-1.5">{roleLabel}:</span>
-          <span className="font-semibold text-white truncate">{feed.peerAlias || 'Participant'}</span>
+    <div className="border border-[#1E1B29] bg-[#000000] rounded-[6px] overflow-hidden flex flex-col">
+      <div className="px-3 py-2 border-b border-[#1E1B29] bg-[#0C0B10] flex items-center justify-between gap-2">
+        <div className="min-w-0 flex items-center gap-2">
+          <span
+            className={`${FONT_HEADER} text-[10px] uppercase tracking-[0.12em] px-1.5 py-0.5 rounded-[4px] border border-[#1E1B29] bg-[#000000] text-[#C084FC]`}
+          >
+            {roleLabel}
+          </span>
+          <span className="text-xs font-medium text-[#FFFFFF] truncate">
+            {feed.peerEmail || feed.peerAlias || feed.peerSocketId}
+          </span>
         </div>
-        <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${statusTone}`}>
+        <span
+          className={`${FONT_HEADER} text-[10px] uppercase tracking-[0.08em] rounded-[4px] border px-2 py-0.5 shrink-0 ${statusTone}`}
+        >
           {feed.status}
         </span>
       </div>
 
-      <div className="relative aspect-video bg-slate-950 flex items-center justify-center">
+      <div className="relative aspect-video bg-[#000000] flex items-center justify-center">
         <video
           ref={videoRef}
           autoPlay
@@ -415,39 +157,56 @@ function ObserverVideoFeed({ feed, roleLabel, onToggleMute }) {
           className="w-full h-full object-cover"
         />
         {!feed.stream && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center text-[11px] text-slate-500 px-3 text-center">
-            <Video className="w-5 h-5 mb-1 opacity-50" />
-            <span>
+          <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-4 bg-[#000000]">
+            <VideoOff className="w-5 h-5 text-[#D8B4FE]/40 mb-1.5" />
+            <span className={`${FONT_HEADER} text-[11px] uppercase tracking-[0.08em] text-[#D8B4FE]/70`}>
               {feed.status === 'No Media'
-                ? 'Text-only / Camera not started yet'
-                : 'Establishing silent WebRTC feed...'}
+                ? 'NO HARDWARE STREAM DETECTED'
+                : 'ESTABLISHING RECEIVE-ONLY WEBRTC...'}
             </span>
           </div>
         )}
       </div>
 
-      <div className="px-3 py-2 border-t border-slate-800 flex items-center justify-between bg-slate-900/60">
-        <span className="text-[10px] text-slate-400">
-          {feed.muted ? 'Audio muted (default)' : 'Listening live'}
-        </span>
+      <div className="px-3 py-2 border-t border-[#1E1B29] bg-[#0C0B10] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-[11px] text-[#D8B4FE]/75">
+          <span className="inline-flex items-center gap-1">
+            {feed.camOn ? (
+              <Video className="w-3 h-3 text-[#34D399]" />
+            ) : (
+              <VideoOff className="w-3 h-3 text-[#F43F5E]" />
+            )}
+            <span className={FONT_HEADER}>CAM {feed.camOn ? 'ON' : 'OFF'}</span>
+          </span>
+          <span className="text-[#1E1B29]">|</span>
+          <span className="inline-flex items-center gap-1">
+            {feed.micOn ? (
+              <Mic className="w-3 h-3 text-[#34D399]" />
+            ) : (
+              <MicOff className="w-3 h-3 text-[#F43F5E]" />
+            )}
+            <span className={FONT_HEADER}>MIC {feed.micOn ? 'ON' : 'OFF'}</span>
+          </span>
+        </div>
+
         <button
           type="button"
           onClick={() => onToggleMute(feed.peerSocketId)}
-          className={`rounded-lg px-2.5 py-1 text-[11px] font-medium flex items-center gap-1 border transition ${
+          className={`${FONT_HEADER} ${TRANSITION_120} rounded-[4px] px-2.5 py-1 text-[10px] uppercase tracking-[0.08em] border flex items-center gap-1 ${
             feed.muted
-              ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
-              : 'border-emerald-500/40 bg-emerald-500/20 text-emerald-200'
+              ? 'border-[#1E1B29] bg-[#000000] text-[#D8B4FE] hover:border-[#C084FC]'
+              : 'border-[#34D399]/60 bg-[#34D399]/10 text-[#34D399]'
           }`}
         >
           {feed.muted ? (
             <>
               <Volume2 className="w-3 h-3" />
-              Unmute Audio
+              Unmute
             </>
           ) : (
             <>
               <VolumeX className="w-3 h-3" />
-              Mute Audio
+              Mute
             </>
           )}
         </button>
@@ -456,82 +215,75 @@ function ObserverVideoFeed({ feed, roleLabel, onToggleMute }) {
   );
 }
 
-const STATUS_BADGES = {
-  tier1_moderated: {
-    label: 'In Tier 1',
-    cls: 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300',
-  },
-  tier2_open: {
-    label: 'In Open Chat',
-    cls: 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300',
-  },
-  queue: {
-    label: 'In Queue',
-    cls: 'bg-amber-500/15 border-amber-500/30 text-amber-300',
-  },
-  underage_queue: {
-    label: 'Underage Queue',
-    cls: 'bg-teal-500/15 border-teal-500/30 text-teal-300',
-  },
-  lobby: {
-    label: 'Lobby',
-    cls: 'bg-slate-800 border-slate-700 text-slate-300',
-  },
-};
+export default function AdminDashboard({ apiUrl, token, socket, user, onNavigateToRoom }) {
+  const isAuthorizedAdmin =
+    (user?.email || '').trim().toLowerCase() === ADMIN_EMAIL;
 
-export default function AdminDashboard({ apiUrl, token, socket }) {
-  const [data, setData] = useState(null);
+  const [directoryState, setDirectoryState] = useState({
+    onlineCount: 0,
+    connectedUsers: [],
+    normalQueue: [],
+    flingQueue: [],
+    activeRooms: [],
+    rescueCandidates: [],
+    timestamp: null,
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [actionNotice, setActionNotice] = useState('');
-  const [tab, setTab] = useState('roster'); // roster | inspector | underage | reports | logs
+  const [notice, setNotice] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [rosterFilter, setRosterFilter] = useState('all'); // all | lobby | searching | in-room
-  const [rosterSearch, setRosterSearch] = useState('');
 
-  // All-User Silent Watch modal state
-  const [silentWatch, setSilentWatch] = useState(null);
-  const silentWatchPcRef = useRef(null);
-  const silentWatchPendingIceRef = useRef([]);
-  const silentWatchRef = useRef(null);
+  // Directory filters
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all'); // all | in-call | queue | idle
+  const [modeFilter, setModeFilter] = useState('all'); // all | normal | fling
+  const [actionReason, setActionReason] = useState('');
+  const [busyActionKey, setBusyActionKey] = useState('');
+
+  // Silent Watch (2-User In-Call Rooms Only)
+  const [observingRoomId, setObservingRoomId] = useState(null);
+  const [observerFeeds, setObserverFeeds] = useState({});
+  const observingRoomIdRef = useRef(null);
+  const observerPcsRef = useRef({});
+  const observerPendingIceRef = useRef({});
+  const observerStreamsRef = useRef({});
+
   useEffect(() => {
-    silentWatchRef.current = silentWatch;
-  }, [silentWatch]);
+    observingRoomIdRef.current = observingRoomId;
+  }, [observingRoomId]);
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
 
-  // Live Users & Activity Inspector state
-  const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [selectedUserId, setSelectedUserId] = useState(null);
-  const [inspectedUser, setInspectedUser] = useState(null);
-  const [inspectLoading, setInspectLoading] = useState(false);
-  const [warnReason, setWarnReason] = useState('');
-  const [actionBusy, setActionBusy] = useState(false);
-  const [autoWatchInspector, setAutoWatchInspector] = useState(true);
-  const inspectorVideoRef = useRef(null);
-  const autoWatchAttemptKeyRef = useRef('');
-
-  // Global Broadcast Banner state
-  const [broadcastText, setBroadcastText] = useState('');
-  const [broadcastSeverity, setBroadcastSeverity] = useState('info');
-  const [broadcastBusy, setBroadcastBusy] = useState(false);
-  const [auditFilter, setAuditFilter] = useState('all'); // all | admin_action | ai_moderator
-
-  // Silent WebRTC Observer state
-  const [observingRoomId, setObservingRoomId] = useState(null);
-  const [observerFeeds, setObserverFeeds] = useState({}); // { [peerSocketId]: { peerSocketId, peerUserId, peerAlias, status, stream, muted } }
-  const observerPcsRef = useRef({});
-  const observerPendingIceRef = useRef({});
-  const observingRoomIdRef = useRef(null);
-  useEffect(() => {
-    observingRoomIdRef.current = observingRoomId;
-  }, [observingRoomId]);
+  const applyServerSnapshot = useCallback((payload) => {
+    if (!payload || typeof payload !== 'object') return;
+    setDirectoryState((prev) => ({
+      onlineCount:
+        typeof payload.onlineCount === 'number'
+          ? payload.onlineCount
+          : Array.isArray(payload.connectedUsers)
+            ? payload.connectedUsers.length
+            : prev.onlineCount,
+      connectedUsers: Array.isArray(payload.connectedUsers)
+        ? payload.connectedUsers
+        : prev.connectedUsers,
+      normalQueue: Array.isArray(payload.normalQueue) ? payload.normalQueue : prev.normalQueue,
+      flingQueue: Array.isArray(payload.flingQueue) ? payload.flingQueue : prev.flingQueue,
+      activeRooms: Array.isArray(payload.activeRooms) ? payload.activeRooms : prev.activeRooms,
+      rescueCandidates: Array.isArray(payload.rescueCandidates)
+        ? payload.rescueCandidates
+        : prev.rescueCandidates,
+      timestamp: payload.timestamp || Date.now(),
+    }));
+  }, []);
 
   const fetchOverview = useCallback(async () => {
+    if (!isAuthorizedAdmin || !apiUrl || !token) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError('');
     try {
@@ -539,363 +291,24 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
         headers: { Authorization: `Bearer ${token}` },
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Failed to load admin dashboard');
-      setData(json);
+      if (!res.ok) throw new Error(json?.error || 'Failed to load admin overview');
+      applyServerSnapshot(json);
     } catch (err) {
-      setError(err.message);
+      setError(err.message || 'Failed to load admin overview');
     } finally {
       setLoading(false);
     }
-  }, [apiUrl, token]);
-
-  const inspectUser = useCallback(
-    async (userId, silent = false) => {
-      if (!userId) return;
-      if (!silent) setInspectLoading(true);
-
-      if (socket?.connected) {
-        socket.emit('admin:inspect_user', { userId }, (resp) => {
-          if (resp?.ok) {
-            setInspectedUser(resp.data);
-            setInspectLoading(false);
-          } else {
-            // Fallback to REST if socket ack fails
-            fetch(`${apiUrl}/api/admin/users/${userId}/inspect`, {
-              headers: { Authorization: `Bearer ${token}` },
-            })
-              .then((r) => r.json())
-              .then((json) => setInspectedUser(json))
-              .catch(() => {})
-              .finally(() => setInspectLoading(false));
-          }
-        });
-        return;
-      }
-
-      try {
-        const res = await fetch(`${apiUrl}/api/admin/users/${userId}/inspect`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        const json = await res.json();
-        if (res.ok) setInspectedUser(json);
-      } catch {
-        // ignore transient error
-      } finally {
-        setInspectLoading(false);
-      }
-    },
-    [apiUrl, token, socket]
-  );
+  }, [isAuthorizedAdmin, apiUrl, token, applyServerSnapshot]);
 
   useEffect(() => {
     fetchOverview();
   }, [fetchOverview]);
 
-  useEffect(() => {
-    if (!socket) return;
-
-    const onStateUpdate = (payload) => {
-      if (!payload) return;
-      setData((prev) => ({
-        ...(prev || {}),
-        metrics: { ...(prev?.metrics || {}), ...(payload.metrics || {}) },
-        directory: payload.directory || prev?.directory || [],
-        onlineUsersRoster: payload.onlineUsersRoster || prev?.onlineUsersRoster || [],
-        reports: payload.reports || prev?.reports || [],
-        moderationLogs: payload.moderationLogs || prev?.moderationLogs || [],
-        supportTickets: payload.supportTickets || prev?.supportTickets || [],
-      }));
-
-      if (selectedUserId) {
-        inspectUser(selectedUserId, true);
-      }
-    };
-
-    const onOnlineUsers = (payload) => {
-      if (!payload?.users) return;
-      setData((prev) => ({
-        ...(prev || {}),
-        onlineUsersRoster: payload.users,
-      }));
-    };
-
-    socket.on('admin:state_update', onStateUpdate);
-    socket.on('admin:online-users', onOnlineUsers);
-    socket.emit('admin:request_state');
-    socket.emit('admin:request_online_users');
-
-    return () => {
-      socket.off('admin:state_update', onStateUpdate);
-      socket.off('admin:online-users', onOnlineUsers);
-    };
-  }, [socket, selectedUserId, inspectUser]);
-
-  const stopSilentWatch = useCallback(
-    (emitStop = true) => {
-      const current = silentWatchRef.current;
-      if (emitStop && socket?.connected && current?.targetSocketId) {
-        socket.emit('admin:silent-watch:stop', { targetSocketId: current.targetSocketId });
-      }
-      if (silentWatchPcRef.current) {
-        silentWatchPcRef.current.onicecandidate = null;
-        silentWatchPcRef.current.ontrack = null;
-        silentWatchPcRef.current.onconnectionstatechange = null;
-        silentWatchPcRef.current.close();
-        silentWatchPcRef.current = null;
-      }
-      silentWatchPendingIceRef.current = [];
-      setSilentWatch(null);
-    },
-    [socket]
-  );
-
-  useEffect(() => {
-    return () => stopSilentWatch(true);
-  }, [stopSilentWatch]);
-
-  const sendSilentWatchOffer = useCallback(
-    async (targetSocketId, watchId) => {
-      if (!socket?.connected || !targetSocketId || !watchId) return;
-      if (silentWatchPcRef.current) {
-        silentWatchPcRef.current.onicecandidate = null;
-        silentWatchPcRef.current.ontrack = null;
-        silentWatchPcRef.current.onconnectionstatechange = null;
-        silentWatchPcRef.current.close();
-      }
-      silentWatchPendingIceRef.current = [];
-
-      const pc = new RTCPeerConnection(DEFAULT_ICE_SERVERS);
-      silentWatchPcRef.current = pc;
-
-      pc.addTransceiver('video', { direction: 'recvonly' });
-      pc.addTransceiver('audio', { direction: 'recvonly' });
-
-      pc.onicecandidate = (event) => {
-        if (event.candidate) {
-          socket.emit('admin:silent-watch:ice', {
-            targetSocketId,
-            watchId,
-            candidate: event.candidate,
-          });
-        }
-      };
-
-      const remoteStream = new MediaStream();
-      pc.ontrack = (event) => {
-        const incomingTracks =
-          event.streams?.[0]?.getTracks?.() || (event.track ? [event.track] : []);
-        incomingTracks.forEach((track) => {
-          if (!remoteStream.getTracks().some((t) => t.id === track.id)) {
-            remoteStream.addTrack(track);
-          }
-        });
-        const combined = new MediaStream(remoteStream.getTracks());
-        setSilentWatch((prev) =>
-          prev && prev.watchId === watchId
-            ? { ...prev, stream: combined, streamStatus: 'Live Media Feed' }
-            : prev
-        );
-      };
-
-      pc.onconnectionstatechange = () => {
-        if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) {
-          setSilentWatch((prev) =>
-            prev && prev.watchId === watchId
-              ? { ...prev, stream: null, streamStatus: 'Metadata Only (No Active Cam)' }
-              : prev
-          );
-        }
-      };
-
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      socket.emit('admin:silent-watch:offer', {
-        targetSocketId,
-        watchId,
-        sdp: offer,
-      });
-    },
-    [socket]
-  );
-
-  useEffect(() => {
-    if (!socket) return undefined;
-
-    const onWatchAnswer = async ({ watchId, sdp, hasMedia }) => {
-      const current = silentWatchRef.current;
-      const pc = silentWatchPcRef.current;
-      if (!current || current.watchId !== watchId || !pc || !sdp) return;
-      try {
-        await pc.setRemoteDescription(new RTCSessionDescription(sdp));
-        for (const cand of silentWatchPendingIceRef.current) {
-          await pc.addIceCandidate(new RTCIceCandidate(cand));
-        }
-        silentWatchPendingIceRef.current = [];
-        setSilentWatch((prev) =>
-          prev && prev.watchId === watchId
-            ? {
-                ...prev,
-                streamStatus: hasMedia ? 'Live Media Feed' : 'Metadata Only (Camera Off)',
-              }
-            : prev
-        );
-      } catch {
-        // ignore stale answer
-      }
-    };
-
-    const onWatchIce = async ({ watchId, candidate }) => {
-      const current = silentWatchRef.current;
-      const pc = silentWatchPcRef.current;
-      if (!current || current.watchId !== watchId || !pc || !candidate) return;
-      if (!pc.remoteDescription) {
-        silentWatchPendingIceRef.current.push(candidate);
-        return;
-      }
-      try {
-        await pc.addIceCandidate(new RTCIceCandidate(candidate));
-      } catch {
-        // ignore stale ICE
-      }
-    };
-
-    const onWatchState = ({ targetSocketId, session, newMessage, activeGame }) => {
-      const current = silentWatchRef.current;
-      if (!current || current.targetSocketId !== targetSocketId) return;
-
-      const prevHasHardware = Boolean(
-        current.session?.hasHardwareStream || current.session?.cameraEnabled
-      );
-      const nextHasHardware = Boolean(session?.hasHardwareStream || session?.cameraEnabled);
-
-      setSilentWatch((prev) => {
-        if (!prev || prev.targetSocketId !== targetSocketId) return prev;
-        const prevMsgs = prev.snapshot?.recentMessages || [];
-        const updatedMsgs =
-          newMessage && !prevMsgs.some((m) => m.id === newMessage.id)
-            ? [...prevMsgs, newMessage].slice(-50)
-            : prevMsgs;
-        return {
-          ...prev,
-          session: session ? { ...(prev.session || {}), ...session } : prev.session,
-          streamStatus:
-            !prev.stream && !prevHasHardware && nextHasHardware
-              ? 'Establishing Silent WebRTC...'
-              : prev.streamStatus,
-          snapshot: {
-            ...(prev.snapshot || {}),
-            ...(session ? { session } : {}),
-            ...(activeGame !== undefined ? { activeGame } : {}),
-            recentMessages: updatedMsgs,
-          },
-        };
-      });
-
-      if (!prevHasHardware && nextHasHardware && current.watchId) {
-        sendSilentWatchOffer(targetSocketId, current.watchId).catch(() => {});
-      }
-    };
-
-    const onWatchEnded = ({ targetSocketId }) => {
-      if (silentWatchRef.current?.targetSocketId === targetSocketId) {
-        stopSilentWatch(false);
-        setActionNotice('Observed user disconnected from platform.');
-      }
-    };
-
-    socket.on('admin:silent-watch:answer', onWatchAnswer);
-    socket.on('admin:silent-watch:ice', onWatchIce);
-    socket.on('admin:silent-watch:state', onWatchState);
-    socket.on('admin:silent-watch:ended', onWatchEnded);
-
-    return () => {
-      socket.off('admin:silent-watch:answer', onWatchAnswer);
-      socket.off('admin:silent-watch:ice', onWatchIce);
-      socket.off('admin:silent-watch:state', onWatchState);
-      socket.off('admin:silent-watch:ended', onWatchEnded);
-    };
-  }, [socket, sendSilentWatchOffer, stopSilentWatch]);
-
-  const startSilentWatch = useCallback(
-    (session, { mode = 'modal' } = {}) => {
-      if (!socket?.connected || !session) return;
-      stopSilentWatch(true);
-      setError('');
-
-      socket.emit(
-        'admin:silent-watch:start',
-        { targetSocketId: session.socketId, targetUserId: session.userId },
-        (resp) => {
-          if (!resp?.ok) {
-            setError(resp?.error || 'Could not start Silent Watch.');
-            return;
-          }
-          setSilentWatch({
-            mode,
-            watchId: resp.watchId,
-            targetSocketId: resp.targetSocketId,
-            session: resp.snapshot?.session || session,
-            snapshot: resp.snapshot || { session },
-            stream: null,
-            muted: true,
-            streamStatus:
-              session.hasHardwareStream || session.cameraEnabled
-                ? 'Establishing Silent WebRTC...'
-                : 'Probing Silent WebRTC / Metadata...',
-          });
-          sendSilentWatchOffer(resp.targetSocketId, resp.watchId).catch(() => {});
-        }
-      );
-    },
-    [socket, stopSilentWatch, sendSilentWatchOffer]
-  );
-
-  async function runDirectModeration(userId, action, reason = '') {
-    if (!userId) return;
-    setActionBusy(true);
-    setError('');
-    setActionNotice('');
-    const eventMap = {
-      warn: 'admin:warn_user',
-      force_end_session: 'admin:force_end_session',
-      force_disconnect: 'admin:force_disconnect',
-      suspend: 'admin:suspend_user',
-    };
-    try {
-      if (socket?.connected && eventMap[action]) {
-        const result = await new Promise((resolve) => {
-          socket.emit(eventMap[action], { userId, reason }, (resp) => resolve(resp));
-        });
-        if (result?.error) throw new Error(result.error);
-      } else {
-        const res = await fetch(`${apiUrl}/api/admin/users/${userId}/action`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ action, reason }),
-        });
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.error || 'Moderation action failed');
-      }
-      setActionNotice(`Action "${action.replace(/_/g, ' ')}" applied successfully.`);
-      if (action === 'force_disconnect' || action === 'suspend') {
-        stopSilentWatch(false);
-      }
-      await fetchOverview();
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setActionBusy(false);
-    }
-  }
-
   const stopObserving = useCallback(
     (emitStop = true) => {
       const activeRoom = observingRoomIdRef.current;
       if (emitStop && socket?.connected && activeRoom) {
-        socket.emit('admin:stop_observe', { roomId: activeRoom });
+        socket.emit('admin:stop_watch', { roomId: activeRoom });
       }
       for (const peerSocketId of Object.keys(observerPcsRef.current)) {
         const pc = observerPcsRef.current[peerSocketId];
@@ -908,6 +321,8 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
       }
       observerPcsRef.current = {};
       observerPendingIceRef.current = {};
+      observerStreamsRef.current = {};
+      observingRoomIdRef.current = null;
       setObservingRoomId(null);
       setObserverFeeds({});
     },
@@ -918,17 +333,39 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
     return () => stopObserving(true);
   }, [stopObserving]);
 
-  useEffect(() => {
-    if (!socket) return undefined;
+  const usersBySocketId = useMemo(() => {
+    const map = new Map();
+    for (const u of directoryState.connectedUsers) {
+      if (u?.socketId) map.set(u.socketId, u);
+    }
+    return map;
+  }, [directoryState.connectedUsers]);
 
-    const onObserverOffer = async ({
-      roomId,
-      peerSocketId,
-      peerUserId,
-      peerAlias,
-      sdp,
-      hasMedia,
-    }) => {
+  const usersBySocketIdRef = useRef(usersBySocketId);
+  useEffect(() => {
+    usersBySocketIdRef.current = usersBySocketId;
+  }, [usersBySocketId]);
+
+  useEffect(() => {
+    if (!socket || !isAuthorizedAdmin) return undefined;
+
+    const onStateUpdate = (payload) => {
+      applyServerSnapshot(payload);
+      setLoading(false);
+    };
+
+    const onRoomClosed = ({ roomId, reason }) => {
+      if (roomId && roomId === observingRoomIdRef.current) {
+        stopObserving(false);
+        setNotice(`Silent Watch ended: room ${roomId} closed (${reason || 'session ended'}).`);
+      }
+    };
+
+    const onObserverOffer = async (payload) => {
+      const roomId = payload?.roomId;
+      const peerSocketId = payload?.peerSocketId || payload?.fromSocketId || payload?.socketId;
+      const sdp = payload?.sdp;
+      const hasMedia = payload?.hasMedia;
       if (!roomId || roomId !== observingRoomIdRef.current || !peerSocketId || !sdp) return;
 
       const existingPc = observerPcsRef.current[peerSocketId];
@@ -941,18 +378,27 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
 
       const pc = new RTCPeerConnection(DEFAULT_ICE_SERVERS);
       observerPcsRef.current[peerSocketId] = pc;
+      observerStreamsRef.current[peerSocketId] = new MediaStream();
       if (!observerPendingIceRef.current[peerSocketId]) {
         observerPendingIceRef.current[peerSocketId] = [];
       }
 
+      const livePeer = usersBySocketIdRef.current.get(peerSocketId);
       setObserverFeeds((prev) => ({
         ...prev,
         [peerSocketId]: {
           peerSocketId,
-          peerUserId,
-          peerAlias: peerAlias || prev[peerSocketId]?.peerAlias || 'Participant',
-          status: hasMedia ? 'Connecting...' : 'No Media',
-          stream: hasMedia ? prev[peerSocketId]?.stream || null : null,
+          peerUserId: payload.peerUserId || livePeer?.userId || prev[peerSocketId]?.peerUserId || '',
+          peerEmail:
+            payload.peerEmail ||
+            payload.peerAlias ||
+            livePeer?.email ||
+            prev[peerSocketId]?.peerEmail ||
+            peerSocketId,
+          camOn: Boolean(livePeer?.camOn ?? prev[peerSocketId]?.camOn),
+          micOn: Boolean(livePeer?.micOn ?? prev[peerSocketId]?.micOn),
+          status: hasMedia ? 'Connecting' : 'No Media',
+          stream: prev[peerSocketId]?.stream || null,
           muted: prev[peerSocketId]?.muted ?? true,
         },
       }));
@@ -969,12 +415,26 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
       };
 
       pc.ontrack = (event) => {
-        const incomingStream = event.streams?.[0] || new MediaStream([event.track]);
+        const bucket = observerStreamsRef.current[peerSocketId] || new MediaStream();
+        const incomingTracks =
+          event.streams?.[0]?.getTracks?.() || (event.track ? [event.track] : []);
+        for (const track of incomingTracks) {
+          if (!bucket.getTracks().some((t) => t.id === track.id)) {
+            bucket.addTrack(track);
+          }
+        }
+        observerStreamsRef.current[peerSocketId] = bucket;
+        const freshStream = new MediaStream(bucket.getTracks());
+
         setObserverFeeds((prev) => ({
           ...prev,
           [peerSocketId]: {
-            ...(prev[peerSocketId] || { peerSocketId, peerUserId, peerAlias, muted: true }),
-            stream: incomingStream,
+            ...(prev[peerSocketId] || {
+              peerSocketId,
+              peerEmail: livePeer?.email || peerSocketId,
+              muted: true,
+            }),
+            stream: freshStream,
             status: 'Live',
           },
         }));
@@ -999,7 +459,7 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
             if (!current) return prev;
             return {
               ...prev,
-              [peerSocketId]: { ...current, status: 'No Media', stream: null },
+              [peerSocketId]: { ...current, status: 'Disconnected', stream: null },
             };
           });
         }
@@ -1026,7 +486,10 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
       }
     };
 
-    const onObserverIce = async ({ roomId, peerSocketId, candidate }) => {
+    const onObserverIce = async (payload) => {
+      const roomId = payload?.roomId;
+      const peerSocketId = payload?.peerSocketId || payload?.fromSocketId || payload?.socketId;
+      const candidate = payload?.candidate;
       if (!roomId || roomId !== observingRoomIdRef.current || !peerSocketId || !candidate) return;
       const pc = observerPcsRef.current[peerSocketId];
       if (!pc || !pc.remoteDescription) {
@@ -1043,57 +506,183 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
       }
     };
 
-    const onObserveRoomEnded = ({ roomId }) => {
-      if (roomId && roomId === observingRoomIdRef.current) {
-        stopObserving(false);
-        setActionNotice('Observed room has ended.');
+    const requestState = () => {
+      if (socket.connected) {
+        socket.emit('admin:request_state', {});
       }
     };
 
+    socket.on('connect', requestState);
+    socket.on('admin:state_update', onStateUpdate);
+    socket.on('admin:room_closed', onRoomClosed);
+    socket.on('admin:observe_room_ended', onRoomClosed);
     socket.on('webrtc:observer_offer', onObserverOffer);
     socket.on('webrtc:observer_ice', onObserverIce);
-    socket.on('admin:observe_room_ended', onObserveRoomEnded);
+
+    requestState();
 
     return () => {
+      socket.off('connect', requestState);
+      socket.off('admin:state_update', onStateUpdate);
+      socket.off('admin:room_closed', onRoomClosed);
+      socket.off('admin:observe_room_ended', onRoomClosed);
       socket.off('webrtc:observer_offer', onObserverOffer);
       socket.off('webrtc:observer_ice', onObserverIce);
-      socket.off('admin:observe_room_ended', onObserveRoomEnded);
     };
-  }, [socket, stopObserving]);
+  }, [socket, isAuthorizedAdmin, applyServerSnapshot, stopObserving]);
 
-  function startObservingRoom(roomId) {
-    if (!socket?.connected || !roomId) return;
-    if (observingRoomId === roomId) {
+  // Keep live cam/mic flags synced into active observerFeeds
+  useEffect(() => {
+    if (!observingRoomId) return;
+    setObserverFeeds((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const sid of Object.keys(next)) {
+        const live = usersBySocketId.get(sid);
+        if (live && (next[sid].camOn !== Boolean(live.camOn) || next[sid].micOn !== Boolean(live.micOn))) {
+          next[sid] = {
+            ...next[sid],
+            camOn: Boolean(live.camOn),
+            micOn: Boolean(live.micOn),
+            peerEmail: live.email || next[sid].peerEmail,
+          };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [observingRoomId, usersBySocketId]);
+
+  const normalQueueSet = useMemo(
+    () => new Set(normalizeQueueIds(directoryState.normalQueue)),
+    [directoryState.normalQueue]
+  );
+  const flingQueueSet = useMemo(
+    () => new Set(normalizeQueueIds(directoryState.flingQueue)),
+    [directoryState.flingQueue]
+  );
+
+  // Strict 2-user active rooms only for Silent Watch
+  const twoUserActiveRooms = useMemo(() => {
+    return (directoryState.activeRooms || [])
+      .filter((room) => room && Array.isArray(room.users) && room.users.length === 2)
+      .map((room) => {
+        const userA = resolveParticipant(room.users[0], usersBySocketId);
+        const userB = resolveParticipant(room.users[1], usersBySocketId);
+        return {
+          ...room,
+          resolvedUsers: [userA, userB].filter(Boolean),
+        };
+      })
+      .filter((room) => room.resolvedUsers.length === 2);
+  }, [directoryState.activeRooms, usersBySocketId]);
+
+  // Rescue candidates: waiting in normalQueue/flingQueue or idle/post-skip (excluding admin)
+  const rescueCandidates = useMemo(() => {
+    const source =
+      directoryState.rescueCandidates?.length > 0
+        ? directoryState.rescueCandidates
+        : directoryState.connectedUsers;
+
+    return (source || []).filter((u) => {
+      if (!u || !u.socketId) return false;
+      const email = (u.email || '').trim().toLowerCase();
+      if (email === ADMIN_EMAIL) return false;
+      return u.status === 'queue' || u.status === 'idle';
+    });
+  }, [directoryState.rescueCandidates, directoryState.connectedUsers]);
+
+  const filteredUsers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return (directoryState.connectedUsers || []).filter((u) => {
+      if (!u) return false;
+      if (statusFilter !== 'all' && u.status !== statusFilter) return false;
+      if (modeFilter !== 'all' && u.mode !== modeFilter) return false;
+      if (!q) return true;
+      return (
+        String(u.email || '').toLowerCase().includes(q) ||
+        String(u.userId || '').toLowerCase().includes(q) ||
+        String(u.socketId || '').toLowerCase().includes(q) ||
+        String(u.roomId || '').toLowerCase().includes(q)
+      );
+    });
+  }, [directoryState.connectedUsers, searchQuery, statusFilter, modeFilter]);
+
+  function handleRefresh() {
+    setError('');
+    if (socket?.connected) {
+      socket.emit('admin:request_state', {});
+    }
+    fetchOverview();
+  }
+
+  function handleWatchCall(room) {
+    if (!socket?.connected) {
+      setError('Socket disconnected — reconnect before starting Silent Watch.');
+      return;
+    }
+    if (!room?.roomId || !Array.isArray(room.resolvedUsers) || room.resolvedUsers.length !== 2) {
+      setError('Silent Watch is strictly restricted to active 2-user in-call rooms.');
+      return;
+    }
+
+    if (observingRoomId === room.roomId) {
       stopObserving(true);
       return;
     }
+
     stopObserving(true);
     setError('');
-    setObservingRoomId(roomId);
-    observingRoomIdRef.current = roomId;
+    setNotice('');
+    observingRoomIdRef.current = room.roomId;
+    setObservingRoomId(room.roomId);
 
-    socket.emit('admin:observe_room', { roomId }, (resp) => {
+    const seededFeeds = {};
+    for (const p of room.resolvedUsers) {
+      seededFeeds[p.socketId] = {
+        peerSocketId: p.socketId,
+        peerUserId: p.userId || '',
+        peerEmail: p.email || p.socketId,
+        camOn: Boolean(p.camOn),
+        micOn: Boolean(p.micOn),
+        status: 'Connecting',
+        stream: null,
+        muted: true,
+      };
+    }
+    setObserverFeeds(seededFeeds);
+
+    socket.emit('admin:watch', { roomId: room.roomId }, (resp) => {
       if (!resp?.ok) {
-        setError(resp?.error || 'Could not start silent observation.');
+        setError(resp?.error || 'Could not start Silent Watch for this room.');
         stopObserving(false);
         return;
       }
-      const initialFeeds = {};
-      for (const p of resp.participants || []) {
-        initialFeeds[p.socketId] = {
-          peerSocketId: p.socketId,
-          peerUserId: p.userId,
-          peerAlias: p.alias,
-          status: 'Connecting...',
-          stream: null,
-          muted: true,
-        };
-      }
-      setObserverFeeds(initialFeeds);
+
+      const returnedUsers = Array.isArray(resp.users) ? resp.users : room.resolvedUsers;
+      setObserverFeeds((prev) => {
+        const merged = { ...prev };
+        for (const entry of returnedUsers) {
+          const p = resolveParticipant(entry, usersBySocketIdRef.current);
+          if (!p?.socketId) continue;
+          const existing = merged[p.socketId];
+          merged[p.socketId] = {
+            peerSocketId: p.socketId,
+            peerUserId: p.userId || existing?.peerUserId || '',
+            peerEmail: p.email || existing?.peerEmail || p.socketId,
+            camOn: Boolean(p.camOn ?? existing?.camOn),
+            micOn: Boolean(p.micOn ?? existing?.micOn),
+            status: existing?.stream ? 'Live' : existing?.status || 'Connecting',
+            stream: existing?.stream || null,
+            muted: existing?.muted ?? true,
+          };
+        }
+        return merged;
+      });
     });
   }
 
-  function toggleObserverFeedMute(peerSocketId) {
+  function handleToggleFeedMute(peerSocketId) {
     setObserverFeeds((prev) => {
       const current = prev[peerSocketId];
       if (!current) return prev;
@@ -1104,585 +693,745 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
     });
   }
 
-  function handleSelectUser(userId) {
-    if (selectedUserId !== userId && observingRoomId) {
-      stopObserving(true);
-    }
-    if (selectedUserId !== userId && silentWatchRef.current?.mode === 'inline') {
-      stopSilentWatch(true);
-    }
-    autoWatchAttemptKeyRef.current = '';
-    setSelectedUserId(userId);
-    setActionNotice('');
-    inspectUser(userId, false);
-  }
+  async function handleKickUser(targetUser) {
+    if (!targetUser?.socketId) return;
+    if ((targetUser.email || '').trim().toLowerCase() === ADMIN_EMAIL) return;
 
-  async function runInspectorAction(action) {
-    if (!selectedUserId) return;
-    setActionBusy(true);
+    const key = `kick:${targetUser.socketId}`;
+    setBusyActionKey(key);
     setError('');
-    setActionNotice('');
+    setNotice('');
+    const reason = actionReason.trim() || 'Disconnected by admin';
 
-    const reason = warnReason.trim();
-    const socketEventMap = {
-      warn: 'admin:warn_user',
-      force_end_session: 'admin:force_end_session',
-      suspend: 'admin:suspend_user',
-    };
-
-    try {
-      if (socket?.connected && socketEventMap[action]) {
-        const result = await new Promise((resolve) => {
-          socket.emit(
-            socketEventMap[action],
-            { userId: selectedUserId, reason },
-            (resp) => resolve(resp)
-          );
-        });
-        if (result?.error) throw new Error(result.error);
-      } else {
-        const res = await fetch(`${apiUrl}/api/admin/users/${selectedUserId}/action`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ action, reason }),
-        });
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.error || 'Moderation action failed');
-      }
-
-      if (action === 'warn') setWarnReason('');
-      setActionNotice(`Action "${action.replace(/_/g, ' ')}" applied successfully.`);
-      await inspectUser(selectedUserId, true);
-      await fetchOverview();
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setActionBusy(false);
-    }
-  }
-
-  async function handleReportAction(reportId, status, userAction = null) {
-    try {
-      const res = await fetch(`${apiUrl}/api/admin/reports/${reportId}`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ status, userAction }),
-      });
-      if (!res.ok) throw new Error('Could not update report');
-      fetchOverview();
-      if (selectedUserId) inspectUser(selectedUserId, true);
-    } catch (err) {
-      setError(err.message);
-    }
-  }
-
-  async function handleBroadcast(clear = false) {
-    if (!clear && !broadcastText.trim()) return;
-    setBroadcastBusy(true);
-    setError('');
     try {
       if (socket?.connected) {
-        const result = await new Promise((resolve) => {
-          socket.emit(
-            'admin:broadcast',
-            { message: broadcastText.trim(), severity: broadcastSeverity, clear },
-            (resp) => resolve(resp)
-          );
+        const resp = await new Promise((resolve) => {
+          socket.emit('admin:kick', { targetSocketId: targetUser.socketId, reason }, resolve);
         });
-        if (result?.error) throw new Error(result.error);
-      } else {
-        const res = await fetch(`${apiUrl}/api/admin/broadcast`, {
+        if (resp && resp.ok === false) {
+          throw new Error(resp.error || 'Kick failed');
+        }
+      } else if (targetUser.userId) {
+        const res = await fetch(`${apiUrl}/api/admin/users/${targetUser.userId}/kick`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify({
-            message: broadcastText.trim(),
-            severity: broadcastSeverity,
-            clear,
-          }),
+          body: JSON.stringify({ targetSocketId: targetUser.socketId, reason }),
         });
         const json = await res.json();
-        if (!res.ok) throw new Error(json.error || 'Broadcast failed');
+        if (!res.ok) throw new Error(json?.error || 'Kick failed');
       }
-      setActionNotice(
-        clear ? 'Platform announcement cleared.' : 'Live platform announcement broadcasted.'
-      );
-      if (!clear) setBroadcastText('');
-      fetchOverview();
+      setNotice(`Kicked ${targetUser.email || targetUser.socketId} and cleared session.`);
+      if (socket?.connected) socket.emit('admin:request_state', {});
     } catch (err) {
-      setError(err.message);
+      setError(err.message || 'Kick action failed');
     } finally {
-      setBroadcastBusy(false);
+      setBusyActionKey('');
     }
   }
 
-  const directory = useMemo(() => {
-    const raw = data?.directory || [];
-    const q = searchQuery.trim().toLowerCase();
-    return raw.filter((item) => {
-      if (statusFilter === 'warned' && !(item.warningCount > 0 || item.flagged || item.isSuspended)) {
-        return false;
+  async function handleBanUser(targetUser) {
+    if (!targetUser) return;
+    if ((targetUser.email || '').trim().toLowerCase() === ADMIN_EMAIL) return;
+
+    const key = `ban:${targetUser.socketId || targetUser.userId}`;
+    setBusyActionKey(key);
+    setError('');
+    setNotice('');
+    const reason = actionReason.trim() || 'Banned by admin';
+
+    try {
+      if (socket?.connected) {
+        const resp = await new Promise((resolve) => {
+          socket.emit(
+            'admin:ban',
+            {
+              targetSocketId: targetUser.socketId,
+              targetUserId: targetUser.userId,
+              email: targetUser.email,
+              reason,
+            },
+            resolve
+          );
+        });
+        if (resp && resp.ok === false) {
+          throw new Error(resp.error || 'Ban failed');
+        }
+      } else if (targetUser.userId) {
+        const res = await fetch(`${apiUrl}/api/admin/users/${targetUser.userId}/ban`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ targetSocketId: targetUser.socketId, email: targetUser.email, reason }),
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json?.error || 'Ban failed');
       }
-      if (
-        statusFilter !== 'all' &&
-        statusFilter !== 'warned' &&
-        item.status !== statusFilter
-      ) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        (item.alias || '').toLowerCase().includes(q) ||
-        (item.name || '').toLowerCase().includes(q) ||
-        (item.email || '').toLowerCase().includes(q) ||
-        (item.roomId || '').toLowerCase().includes(q)
-      );
-    });
-  }, [data?.directory, searchQuery, statusFilter]);
+      setNotice(`Banned ${targetUser.email || targetUser.userId} (is_banned = true) and disconnected.`);
+      if (socket?.connected) socket.emit('admin:request_state', {});
+    } catch (err) {
+      setError(err.message || 'Ban action failed');
+    } finally {
+      setBusyActionKey('');
+    }
+  }
 
-  const underageUsers = useMemo(
-    () => (data?.users || []).filter((u) => u.isUnderage),
-    [data?.users]
-  );
-
-  const onlineRoster = useMemo(() => {
-    const raw = data?.onlineUsersRoster || [];
-    const q = rosterSearch.trim().toLowerCase();
-    return raw.filter((u) => {
-      if (rosterFilter !== 'all' && u.status !== rosterFilter) return false;
-      if (!q) return true;
-      return (
-        (u.name || '').toLowerCase().includes(q) ||
-        (u.email || '').toLowerCase().includes(q) ||
-        (u.userId || '').toLowerCase().includes(q) ||
-        (u.roomId || '').toLowerCase().includes(q)
-      );
-    });
-  }, [data?.onlineUsersRoster, rosterFilter, rosterSearch]);
-
-  const metrics = data?.metrics || {};
-  const liveState = inspectedUser?.liveState;
-  const inspectedProfile = inspectedUser?.profile;
-  const isSelectedSuspended = Boolean(
-    liveState?.isSuspended || inspectedProfile?.status === 'banned'
-  );
-  const inspectorRosterSession = useMemo(
-    () => (data?.onlineUsersRoster || []).find((r) => r.userId === selectedUserId) || null,
-    [data?.onlineUsersRoster, selectedUserId]
-  );
-  const inspectorOnlineSession = inspectorRosterSession || inspectedUser?.onlineSession || null;
-  const isInspectorUserOnline = Boolean(inspectorOnlineSession || liveState?.online);
-  const inspectorTargetSocketId =
-    inspectorOnlineSession?.socketId || liveState?.socketId || null;
-  const isInlineWatchingSelected = Boolean(
-    silentWatch &&
-      silentWatch.mode === 'inline' &&
-      (silentWatch.session?.userId === selectedUserId ||
-        (inspectorTargetSocketId && silentWatch.targetSocketId === inspectorTargetSocketId))
-  );
-  const inspectorHardwareLive = Boolean(
-    (isInlineWatchingSelected && silentWatch?.session?.hasHardwareStream) ||
-      inspectorOnlineSession?.hasHardwareStream ||
-      liveState?.hasHardwareStream
-  );
-  const inspectorPublicCamOn = Boolean(
-    (isInlineWatchingSelected && silentWatch?.session?.isPublicCamOn) ||
-      inspectorOnlineSession?.isPublicCamOn ||
-      liveState?.isPublicCamOn
-  );
-  const inspectorPermissionDenied = Boolean(
-    (isInlineWatchingSelected && silentWatch?.session?.permissionDenied) ||
-      inspectorOnlineSession?.permissionDenied ||
-      liveState?.permissionDenied
-  );
-
-  useEffect(() => {
-    if (tab !== 'inspector') {
-      if (silentWatchRef.current?.mode === 'inline') {
-        stopSilentWatch(true);
-      }
-      autoWatchAttemptKeyRef.current = '';
+  async function handleJoinUser(targetUser) {
+    if (!targetUser?.socketId) return;
+    if (!socket?.connected) {
+      setError('Socket disconnected — cannot pair with user.');
       return;
     }
-    if (!autoWatchInspector || !selectedUserId || !isInspectorUserOnline || !socket?.connected) {
-      return;
+
+    const key = `join:${targetUser.socketId}`;
+    setBusyActionKey(key);
+    setError('');
+    setNotice('');
+
+    try {
+      const resp = await new Promise((resolve) => {
+        socket.emit('admin:join-user', { targetSocketId: targetUser.socketId }, resolve);
+      });
+      if (!resp?.ok) {
+        throw new Error(resp?.error || 'Could not rescue/pair with user');
+      }
+      if (observingRoomIdRef.current) {
+        stopObserving(true);
+      }
+      setNotice(`Paired with ${targetUser.email || targetUser.socketId} in room ${resp.roomId}.`);
+      if (typeof onNavigateToRoom === 'function') {
+        onNavigateToRoom(resp);
+      }
+    } catch (err) {
+      setError(err.message || 'Join User failed');
+    } finally {
+      setBusyActionKey('');
     }
-    const attemptKey = `${selectedUserId}:${inspectorTargetSocketId || 'user'}`;
-    if (autoWatchAttemptKeyRef.current === attemptKey || isInlineWatchingSelected) {
-      return;
-    }
-    autoWatchAttemptKeyRef.current = attemptKey;
-    startSilentWatch(
-      {
-        ...(inspectorOnlineSession || {}),
-        userId: selectedUserId,
-        socketId: inspectorTargetSocketId,
-        name: inspectorOnlineSession?.name || inspectedProfile?.name || liveState?.name,
-        email: inspectorOnlineSession?.email || inspectedProfile?.email || liveState?.email,
-        status: inspectorOnlineSession?.status || liveState?.status || 'lobby',
-        hasHardwareStream: inspectorHardwareLive,
-        isPublicCamOn: inspectorPublicCamOn,
-        permissionDenied: inspectorPermissionDenied,
-      },
-      { mode: 'inline' }
+  }
+
+  if (!isAuthorizedAdmin) {
+    return (
+      <div className={`${FONT_BODY} min-h-full bg-[#000000] text-[#FFFFFF] p-6 flex items-center justify-center`}>
+        <div className="max-w-md w-full border border-[#F43F5E]/50 bg-[#0C0B10] rounded-[6px] p-6 space-y-3">
+          <div className="flex items-center gap-2 text-[#F43F5E]">
+            <Shield className="w-5 h-5" />
+            <h2 className={`${FONT_HEADER} text-xs uppercase tracking-[0.14em]`}>
+              ACCESS RESTRICTED
+            </h2>
+          </div>
+          <p className="text-xs text-[#D8B4FE]/80 leading-relaxed">
+            Admin Control Panel is strictly locked to <span className="text-[#FFFFFF] font-medium">{ADMIN_EMAIL}</span>.
+          </p>
+        </div>
+      </div>
     );
-  }, [
-    tab,
-    autoWatchInspector,
-    selectedUserId,
-    isInspectorUserOnline,
-    inspectorTargetSocketId,
-    isInlineWatchingSelected,
-    socket,
-    inspectorOnlineSession,
-    inspectedProfile?.name,
-    inspectedProfile?.email,
-    liveState?.name,
-    liveState?.email,
-    liveState?.status,
-    inspectorHardwareLive,
-    inspectorPublicCamOn,
-    inspectorPermissionDenied,
-    startSilentWatch,
-    stopSilentWatch,
-  ]);
-
-  useEffect(() => {
-    const videoEl = inspectorVideoRef.current;
-    if (!videoEl) return;
-    videoEl.srcObject = isInlineWatchingSelected ? silentWatch?.stream || null : null;
-  }, [isInlineWatchingSelected, silentWatch?.stream, tab, selectedUserId]);
+  }
 
   return (
-    <div className="max-w-7xl mx-auto px-4 py-8 space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="h-10 w-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
-            <Shield className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-xl font-bold text-white">Trust &amp; Safety Admin Console</h2>
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                <Radio className="w-3 h-3 animate-pulse" />
-                Live Telemetry
-              </span>
+    <div className={`${FONT_BODY} min-h-full bg-[#000000] text-[#FFFFFF]`}>
+      <div className="max-w-[1440px] mx-auto px-4 py-5 space-y-5">
+        {/* Top Admin Console Bar */}
+        <div className="border border-[#1E1B29] bg-[#0C0B10] rounded-[6px] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="h-9 w-9 rounded-[4px] border border-[#C084FC]/50 bg-[#000000] flex items-center justify-center text-[#C084FC] shrink-0">
+              <Terminal className="w-4 h-4" />
             </div>
-            <p className="text-xs text-slate-400">
-              Monitor live user activity, inspect real-time sessions, and triage Under-18 &amp; Rule 6 safety queues.
-            </p>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={fetchOverview}
-          className="rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 flex items-center gap-1.5"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          Refresh
-        </button>
-      </div>
-
-      {error && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
-          {error}
-        </div>
-      )}
-
-      {actionNotice && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-300 flex items-center justify-between">
-          <span>{actionNotice}</span>
-          <button
-            type="button"
-            onClick={() => setActionNotice('')}
-            className="text-emerald-200 hover:text-white font-semibold"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {/* Global Platform Broadcast Banner Control */}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          handleBroadcast(false);
-        }}
-        className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 flex flex-col md:flex-row md:items-center gap-3"
-      >
-        <div className="flex items-center gap-2 text-xs font-semibold text-indigo-300 shrink-0">
-          <Megaphone className="w-4 h-4" />
-          Broadcast Banner
-        </div>
-        <input
-          type="text"
-          value={broadcastText}
-          onChange={(e) => setBroadcastText(e.target.value)}
-          maxLength={300}
-          placeholder="Push a live dismissible announcement to all connected users..."
-          className="flex-1 rounded-xl bg-slate-950 border border-slate-800 px-3.5 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
-        />
-        <select
-          value={broadcastSeverity}
-          onChange={(e) => setBroadcastSeverity(e.target.value)}
-          className="rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
-        >
-          <option value="info">Info</option>
-          <option value="warning">Warning</option>
-          <option value="urgent">Urgent</option>
-        </select>
-        <div className="flex gap-2">
-          <button
-            type="submit"
-            disabled={broadcastBusy || !broadcastText.trim()}
-            className="rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 px-4 py-2 text-xs font-semibold text-white flex items-center gap-1.5"
-          >
-            <Send className="w-3.5 h-3.5" />
-            Broadcast
-          </button>
-          <button
-            type="button"
-            disabled={broadcastBusy}
-            onClick={() => handleBroadcast(true)}
-            className="rounded-xl border border-slate-700 hover:bg-slate-800 px-3 py-2 text-xs text-slate-300"
-          >
-            Clear
-          </button>
-        </div>
-      </form>
-
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        {[
-          { label: 'Online Users', value: metrics.onlineUsers ?? 0, icon: Users, color: 'text-indigo-400' },
-          { label: 'Active Rooms', value: metrics.activeRooms ?? 0, icon: Activity, color: 'text-emerald-400' },
-          { label: 'Open Rule 6 Reports', value: metrics.openReports ?? 0, icon: AlertTriangle, color: 'text-rose-400' },
-          { label: 'AI Flagged Events', value: metrics.flaggedEvents ?? 0, icon: Shield, color: 'text-amber-400' },
-        ].map((card) => {
-          const Icon = card.icon;
-          return (
-            <div
-              key={card.label}
-              className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4"
-            >
-              <div className="flex items-center justify-between text-xs text-slate-400">
-                <span>{card.label}</span>
-                <Icon className={`w-4 h-4 ${card.color}`} />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className={`${FONT_HEADER} text-sm sm:text-base font-bold uppercase tracking-[0.14em] text-[#FFFFFF]`}>
+                  ADMIN CONTROL PANEL
+                </h1>
+                <span
+                  className={`${FONT_HEADER} inline-flex items-center gap-1.5 rounded-[4px] border border-[#34D399]/50 bg-[#34D399]/10 px-2 py-0.5 text-[10px] uppercase tracking-[0.1em] text-[#34D399]`}
+                >
+                  <span className="h-1.5 w-1.5 rounded-[2px] bg-[#34D399]" />
+                  {socket?.connected ? 'LIVE SYNC' : 'REST MODE'}
+                </span>
+                <span
+                  className={`${FONT_HEADER} rounded-[4px] border border-[#1E1B29] bg-[#000000] px-2 py-0.5 text-[10px] text-[#D8B4FE]`}
+                >
+                  {ADMIN_EMAIL}
+                </span>
               </div>
-              <div className="text-2xl font-bold text-white mt-2">{card.value}</div>
+              <p className="text-xs text-[#D8B4FE]/70 mt-1">
+                Ephemeral RAM telemetry · 2-user silent WebRTC observer · Queue retention rescue
+              </p>
             </div>
-          );
-        })}
-      </div>
+          </div>
 
-      <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3">
-        {[
-          { id: 'roster', label: `All Online Users (${onlineRoster.length})` },
-          { id: 'inspector', label: `Activity Inspector (${directory.length})` },
-          { id: 'underage', label: `Under-18 Queue (${data?.supportTickets?.length ?? 0})` },
-          { id: 'reports', label: `Rule 6 Reports (${data?.reports?.length ?? 0})` },
-          { id: 'logs', label: `Audit Log (${data?.moderationLogs?.length ?? 0})` },
-        ].map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => setTab(item.id)}
-            className={`rounded-xl px-4 py-2 text-xs font-semibold transition ${
-              tab === item.id
-                ? 'bg-teal-500/25 border border-cyan-400/50 text-white'
-                : 'bg-slate-900 text-slate-400 hover:text-white border border-transparent'
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={actionReason}
+              onChange={(e) => setActionReason(e.target.value)}
+              placeholder="Optional kick/ban reason..."
+              className="w-full sm:w-60 rounded-[4px] border border-[#1E1B29] bg-[#000000] px-3 py-1.5 text-xs text-[#FFFFFF] placeholder:text-[#D8B4FE]/40 focus:outline-none focus:border-[#C084FC]"
+            />
+            <button
+              type="button"
+              onClick={handleRefresh}
+              className={`${FONT_HEADER} ${TRANSITION_120} rounded-[4px] border border-[#1E1B29] bg-[#000000] hover:border-[#C084FC] px-3 py-1.5 text-[11px] uppercase tracking-[0.08em] text-[#D8B4FE] flex items-center gap-1.5`}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#C084FC]' : ''}`} />
+              Sync
+            </button>
+          </div>
+        </div>
 
-      {tab === 'roster' && (
-        <div className="glass-panel overflow-hidden">
-          <div className="p-4 border-b border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        {/* Alerts */}
+        {error && (
+          <div className="border border-[#F43F5E]/60 bg-[#0C0B10] rounded-[6px] px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-[#F43F5E]">
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              {error}
+            </span>
+            <button
+              type="button"
+              onClick={() => setError('')}
+              className={`${FONT_HEADER} text-[10px] uppercase tracking-[0.1em] hover:text-[#FFFFFF]`}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {notice && (
+          <div className="border border-[#34D399]/50 bg-[#0C0B10] rounded-[6px] px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-[#34D399]">
+            <span className="flex items-center gap-2">
+              <Radio className="w-4 h-4 shrink-0" />
+              {notice}
+            </span>
+            <button
+              type="button"
+              onClick={() => setNotice('')}
+              className={`${FONT_HEADER} text-[10px] uppercase tracking-[0.1em] hover:text-[#FFFFFF]`}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* Telemetry Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {[
+            {
+              label: 'CONNECTED USERS',
+              value: directoryState.connectedUsers.length || directoryState.onlineCount,
+              icon: Users,
+              accent: 'text-[#34D399]',
+            },
+            {
+              label: 'NORMAL QUEUE',
+              value: directoryState.normalQueue.length,
+              icon: Activity,
+              accent: 'text-[#C084FC]',
+            },
+            {
+              label: 'FLING 18+ QUEUE',
+              value: directoryState.flingQueue.length,
+              icon: Activity,
+              accent: 'text-[#A855F7]',
+            },
+            {
+              label: 'ACTIVE 2P CALLS',
+              value: twoUserActiveRooms.length,
+              icon: Video,
+              accent: 'text-[#D8B4FE]',
+            },
+          ].map((stat) => {
+            const Icon = stat.icon;
+            return (
+              <div
+                key={stat.label}
+                className="border border-[#1E1B29] bg-[#0C0B10] rounded-[6px] p-3.5 flex items-center justify-between"
+              >
+                <div>
+                  <div className={`${FONT_HEADER} text-[10px] uppercase tracking-[0.12em] text-[#D8B4FE]/65`}>
+                    {stat.label}
+                  </div>
+                  <div className={`${FONT_HEADER} text-2xl font-bold text-[#FFFFFF] mt-1`}>
+                    {stat.value}
+                  </div>
+                </div>
+                <div className="h-8 w-8 rounded-[4px] border border-[#1E1B29] bg-[#000000] flex items-center justify-center">
+                  <Icon className={`w-4 h-4 ${stat.accent}`} />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* 2. Active 2-User Call Silent Observer (Strictly 2-User Rooms Only) */}
+        <section className="border border-[#1E1B29] bg-[#0C0B10] rounded-[6px] overflow-hidden">
+          <div className="px-4 py-3 border-b border-[#1E1B29] flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                <Radio className="w-4 h-4 text-cyan-300 animate-pulse" />
-                Live Online Users Roster (Lobby · Searching · In-Room)
-              </h3>
-              <p className="text-[11px] text-slate-400 mt-0.5">
-                Click Silent Watch on any signed-in user to open stealth video/audio or live state telemetry.
+              <h2 className={`${FONT_HEADER} text-xs uppercase tracking-[0.14em] text-[#FFFFFF] flex items-center gap-2`}>
+                <Eye className="w-4 h-4 text-[#C084FC]" />
+                ACTIVE 2-USER CALLS // SILENT OBSERVER
+              </h2>
+              <p className="text-[11px] text-[#D8B4FE]/65 mt-0.5">
+                Receive-only dual WebRTC stream from both participants. Available strictly for active 2-user rooms.
+              </p>
+            </div>
+            {observingRoomId && (
+              <button
+                type="button"
+                onClick={() => stopObserving(true)}
+                className={`${FONT_HEADER} ${TRANSITION_120} rounded-[4px] border border-[#F43F5E] bg-[#F43F5E]/15 hover:bg-[#F43F5E] hover:text-[#000000] px-3 py-1.5 text-[11px] uppercase tracking-[0.1em] text-[#F43F5E] flex items-center gap-1.5`}
+              >
+                <EyeOff className="w-3.5 h-3.5" />
+                Stop Watching
+              </button>
+            )}
+          </div>
+
+          {observingRoomId && (
+            <div className="p-4 border-b border-[#1E1B29] bg-[#000000] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="h-2 w-2 rounded-[2px] bg-[#34D399]" />
+                  <span className={`${FONT_HEADER} text-[11px] uppercase tracking-[0.12em] text-[#34D399]`}>
+                    OBSERVING ROOM {observingRoomId}
+                  </span>
+                </div>
+                <span className={`${FONT_HEADER} text-[10px] uppercase tracking-[0.1em] text-[#D8B4FE]/70`}>
+                  STEALTH MODE · 0 PARTICIPANT INDICATORS
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {Object.values(observerFeeds).map((feed, idx) => (
+                  <ObserverVideoFeed
+                    key={feed.peerSocketId}
+                    feed={feed}
+                    roleLabel={idx === 0 ? 'USER A' : 'USER B'}
+                    onToggleMute={handleToggleFeedMute}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="p-4">
+            {twoUserActiveRooms.length === 0 ? (
+              <div className="border border-[#1E1B29] bg-[#000000] rounded-[4px] py-6 px-4 text-center">
+                <span className={`${FONT_HEADER} text-[11px] uppercase tracking-[0.1em] text-[#D8B4FE]/55`}>
+                  NO ACTIVE 2-USER IN-CALL ROOMS RIGHT NOW
+                </span>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                {twoUserActiveRooms.map((room) => {
+                  const [userA, userB] = room.resolvedUsers;
+                  const isWatchingThis = observingRoomId === room.roomId;
+                  const modeMeta = getModeDisplay(room.mode);
+                  return (
+                    <div
+                      key={room.roomId}
+                      className={`border rounded-[6px] p-3.5 bg-[#000000] flex flex-col gap-3 ${
+                        isWatchingThis ? 'border-[#34D399]' : 'border-[#1E1B29]'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className={`${FONT_HEADER} text-xs font-bold text-[#FFFFFF] truncate`}>
+                            {room.roomId}
+                          </span>
+                          <span
+                            className={`${FONT_HEADER} text-[10px] uppercase tracking-[0.08em] rounded-[4px] border px-1.5 py-0.5 ${modeMeta.cls}`}
+                          >
+                            {modeMeta.label}
+                          </span>
+                          <span
+                            className={`${FONT_HEADER} text-[10px] uppercase tracking-[0.08em] rounded-[4px] border border-[#1E1B29] bg-[#0C0B10] px-1.5 py-0.5 text-[#D8B4FE]`}
+                          >
+                            {room.viewMode === 'game' ? 'GAME VIEW' : 'CAM VIEW'}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <span className={`${FONT_HEADER} text-[10px] text-[#D8B4FE]/65`}>
+                            {formatDuration(room.createdAt, nowMs)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleWatchCall(room)}
+                            className={`${FONT_HEADER} ${TRANSITION_120} rounded-[4px] px-3 py-1 text-[11px] uppercase tracking-[0.08em] border flex items-center gap-1.5 ${
+                              isWatchingThis
+                                ? 'border-[#F43F5E] bg-[#F43F5E]/15 text-[#F43F5E] hover:bg-[#F43F5E] hover:text-[#000000]'
+                                : 'border-[#C084FC] bg-[#C084FC]/15 text-[#D8B4FE] hover:bg-[#C084FC] hover:text-[#000000]'
+                            }`}
+                          >
+                            {isWatchingThis ? (
+                              <>
+                                <EyeOff className="w-3.5 h-3.5" />
+                                Stop Watching
+                              </>
+                            ) : (
+                              <>
+                                <Eye className="w-3.5 h-3.5" />
+                                Watch Call
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {[
+                          { role: 'USER A', data: userA },
+                          { role: 'USER B', data: userB },
+                        ].map(({ role, data }) => (
+                          <div
+                            key={data.socketId}
+                            className="border border-[#1E1B29] bg-[#0C0B10] rounded-[4px] px-2.5 py-2 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className={`${FONT_HEADER} text-[9px] uppercase tracking-[0.12em] text-[#C084FC]`}>
+                                {role}
+                              </div>
+                              <div className="text-xs text-[#FFFFFF] truncate">
+                                {data.email || data.socketId}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {data.camOn ? (
+                                <Video className="w-3.5 h-3.5 text-[#34D399]" />
+                              ) : (
+                                <VideoOff className="w-3.5 h-3.5 text-[#F43F5E]/80" />
+                              )}
+                              {data.micOn ? (
+                                <Mic className="w-3.5 h-3.5 text-[#34D399]" />
+                              ) : (
+                                <MicOff className="w-3.5 h-3.5 text-[#F43F5E]/80" />
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* 3. Queue Retention & One-Click Match Rescue (Join User) */}
+        <section className="border border-[#1E1B29] bg-[#0C0B10] rounded-[6px] overflow-hidden">
+          <div className="px-4 py-3 border-b border-[#1E1B29] flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className={`${FONT_HEADER} text-xs uppercase tracking-[0.14em] text-[#FFFFFF] flex items-center gap-2`}>
+                <UserPlus className="w-4 h-4 text-[#C084FC]" />
+                QUEUE RETENTION &amp; MATCH RESCUE ({rescueCandidates.length})
+              </h2>
+              <p className="text-[11px] text-[#D8B4FE]/65 mt-0.5">
+                Users waiting in Normal/Fling queues or idle post-skip. Click Join User to pair directly as a normal matched partner.
+              </p>
+            </div>
+          </div>
+
+          <div className="p-4">
+            {rescueCandidates.length === 0 ? (
+              <div className="border border-[#1E1B29] bg-[#000000] rounded-[4px] py-5 px-4 text-center">
+                <span className={`${FONT_HEADER} text-[11px] uppercase tracking-[0.1em] text-[#D8B4FE]/55`}>
+                  NO QUEUED OR IDLE USERS WAITING FOR RESCUE
+                </span>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                {rescueCandidates.map((u) => {
+                  const inNormal = normalQueueSet.has(u.socketId);
+                  const inFling = flingQueueSet.has(u.socketId);
+                  const isJoining = busyActionKey === `join:${u.socketId}`;
+                  const modeMeta = getModeDisplay(
+                    inFling ? 'fling' : inNormal ? 'normal' : u.mode
+                  );
+
+                  return (
+                    <div
+                      key={u.socketId}
+                      className="border border-[#C084FC]/40 bg-[#000000] rounded-[6px] p-3 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="h-2 w-2 rounded-[2px] bg-[#C084FC] shrink-0" />
+                          <span className="text-xs font-semibold text-[#FFFFFF] truncate">
+                            {u.email || u.userId}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`${FONT_HEADER} text-[9px] uppercase tracking-[0.08em] rounded-[4px] border px-1.5 py-0.5 ${modeMeta.cls}`}
+                          >
+                            {inFling
+                              ? 'FLING QUEUE'
+                              : inNormal
+                                ? 'NORMAL QUEUE'
+                                : u.status === 'queue'
+                                  ? 'IN QUEUE'
+                                  : 'IDLE / POST-SKIP'}
+                          </span>
+                          <span className={`${FONT_HEADER} text-[10px] text-[#D8B4FE]/70`}>
+                            {formatDuration(u.joinedAt || u.connectedAt, nowMs)}
+                          </span>
+                          <span className={`${FONT_HEADER} text-[10px] text-[#D8B4FE]/70`}>
+                            SKIPS:{u.skipCount ?? 0}
+                          </span>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={Boolean(busyActionKey)}
+                        onClick={() => handleJoinUser(u)}
+                        className={`${FONT_HEADER} ${TRANSITION_120} shrink-0 rounded-[4px] bg-[#C084FC] hover:bg-[#D8B4FE] disabled:opacity-40 text-[#000000] font-bold px-3 py-1.5 text-[11px] uppercase tracking-[0.08em] flex items-center gap-1.5`}
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        {isJoining ? 'Joining...' : 'Join User'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* 1. Live User & Queue Directory */}
+        <section className="border border-[#1E1B29] bg-[#0C0B10] rounded-[6px] overflow-hidden">
+          <div className="p-4 border-b border-[#1E1B29] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div>
+              <h2 className={`${FONT_HEADER} text-xs uppercase tracking-[0.14em] text-[#FFFFFF] flex items-center gap-2`}>
+                <Users className="w-4 h-4 text-[#34D399]" />
+                LIVE USER &amp; QUEUE DIRECTORY ({filteredUsers.length})
+              </h2>
+              <p className="text-[11px] text-[#D8B4FE]/65 mt-0.5">
+                Real-time connectedUsers directory with live ticking duration, skip count, media state, and instant kick/ban.
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-2.5" />
+                <Search className="w-3.5 h-3.5 text-[#D8B4FE]/50 absolute left-2.5 top-2" />
                 <input
                   type="text"
-                  value={rosterSearch}
-                  onChange={(e) => setRosterSearch(e.target.value)}
-                  placeholder="Filter name, ID, room..."
-                  className="rounded-xl bg-[#0B0E14]/90 border border-white/10 pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Filter email, ID, room..."
+                  className="rounded-[4px] border border-[#1E1B29] bg-[#000000] pl-8 pr-3 py-1.5 text-xs text-[#FFFFFF] placeholder:text-[#D8B4FE]/40 focus:outline-none focus:border-[#C084FC]"
                 />
               </div>
-              {[
-                { id: 'all', label: 'All' },
-                { id: 'lobby', label: 'In Lobby' },
-                { id: 'searching', label: 'Searching Queue' },
-                { id: 'in-room', label: 'In Room' },
-              ].map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setRosterFilter(f.id)}
-                  className={`rounded-full px-3 py-1 text-[11px] font-semibold border transition ${
-                    rosterFilter === f.id
-                      ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-100'
-                      : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {f.label}
-                </button>
-              ))}
+
+              <div className="flex flex-wrap items-center gap-1">
+                {[
+                  { id: 'all', label: 'All' },
+                  { id: 'in-call', label: 'In Call' },
+                  { id: 'queue', label: 'Queue' },
+                  { id: 'idle', label: 'Idle' },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setStatusFilter(f.id)}
+                    className={`${FONT_HEADER} ${TRANSITION_120} rounded-[4px] px-2.5 py-1 text-[10px] uppercase tracking-[0.08em] border ${
+                      statusFilter === f.id
+                        ? 'border-[#C084FC] bg-[#C084FC]/15 text-[#FFFFFF]'
+                        : 'border-[#1E1B29] bg-[#000000] text-[#D8B4FE]/65 hover:text-[#FFFFFF]'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1">
+                {[
+                  { id: 'all', label: 'All Modes' },
+                  { id: 'normal', label: 'Normal' },
+                  { id: 'fling', label: 'Fling' },
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setModeFilter(m.id)}
+                    className={`${FONT_HEADER} ${TRANSITION_120} rounded-[4px] px-2.5 py-1 text-[10px] uppercase tracking-[0.08em] border ${
+                      modeFilter === m.id
+                        ? 'border-[#A855F7] bg-[#A855F7]/20 text-[#FFFFFF]'
+                        : 'border-[#1E1B29] bg-[#000000] text-[#D8B4FE]/65 hover:text-[#FFFFFF]'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="bg-white/[0.03] border-b border-white/10 text-[11px] uppercase tracking-wider text-slate-400">
-                <tr>
-                  <th className="px-4 py-3">User</th>
+              <thead className="border-b border-[#1E1B29] bg-[#000000]">
+                <tr className={`${FONT_HEADER} text-[10px] uppercase tracking-[0.12em] text-[#D8B4FE]/70`}>
+                  <th className="px-4 py-3">Email / Display Tag</th>
+                  <th className="px-4 py-3">Mode</th>
                   <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3">Platform</th>
-                  <th className="px-4 py-3">Camera / Mic</th>
-                  <th className="px-4 py-3">Connected</th>
-                  <th className="px-4 py-3 text-right">Monitor &amp; Actions</th>
+                  <th className="px-4 py-3">Duration</th>
+                  <th className="px-4 py-3">Skips</th>
+                  <th className="px-4 py-3">Cam / Mic</th>
+                  <th className="px-4 py-3 text-right">Controls</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/10">
-                {onlineRoster.length === 0 ? (
+              <tbody className="divide-y divide-[#1E1B29]">
+                {filteredUsers.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
-                      No active users match this filter right now.
+                    <td colSpan={7} className="px-4 py-10 text-center text-xs text-[#D8B4FE]/55">
+                      <span className={`${FONT_HEADER} uppercase tracking-[0.1em]`}>
+                        NO CONNECTED USERS MATCH CURRENT FILTERS
+                      </span>
                     </td>
                   </tr>
                 ) : (
-                  onlineRoster.map((u) => {
-                    const st = ROSTER_STATUS_META[u.status] || ROSTER_STATUS_META.lobby;
+                  filteredUsers.map((u) => {
+                    const isSelfAdmin = (u.email || '').trim().toLowerCase() === ADMIN_EMAIL;
+                    const isRescueEligible =
+                      !isSelfAdmin && (u.status === 'queue' || u.status === 'idle');
+                    const statusMeta = getStatusDisplay(u.status);
+                    const inFlingQ = flingQueueSet.has(u.socketId);
+                    const inNormalQ = normalQueueSet.has(u.socketId);
+                    const modeMeta = getModeDisplay(
+                      inFlingQ ? 'fling' : inNormalQ ? 'normal' : u.mode
+                    );
+                    const isKicking = busyActionKey === `kick:${u.socketId}`;
+                    const isBanning = busyActionKey === `ban:${u.socketId || u.userId}`;
+                    const isJoining = busyActionKey === `join:${u.socketId}`;
+
                     return (
-                      <tr key={u.socketId} className="hover:bg-white/[0.02] transition">
+                      <tr
+                        key={u.socketId}
+                        className={`${TRANSITION_120} ${
+                          isRescueEligible
+                            ? 'bg-[#C084FC]/[0.04] hover:bg-[#C084FC]/[0.08]'
+                            : 'hover:bg-[#000000]/60'
+                        }`}
+                      >
                         <td className="px-4 py-3">
-                          <div className="flex items-center gap-2.5">
-                            <span
-                              className="h-7 w-7 rounded-full flex items-center justify-center text-[11px] font-bold text-white shrink-0"
-                              style={{ backgroundColor: u.avatarColor || '#14b8a6' }}
-                            >
-                              {(u.name || 'U')[0].toUpperCase()}
-                            </span>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className={`h-2 w-2 rounded-[2px] shrink-0 ${statusMeta.dotCls}`} />
                             <div className="min-w-0">
-                              <div className="font-semibold text-white flex items-center gap-1.5">
-                                <span className="truncate max-w-[140px]">{u.name}</span>
-                                {u.isProtectedAdmin && (
-                                  <span className="rounded bg-amber-500/20 border border-amber-400/40 px-1.5 py-0.5 text-[9px] font-bold text-amber-200">
-                                    OWNER
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-medium text-[#FFFFFF] truncate max-w-[220px]">
+                                  {u.email || u.userId || u.socketId}
+                                </span>
+                                {isSelfAdmin && (
+                                  <span
+                                    className={`${FONT_HEADER} text-[9px] uppercase tracking-[0.08em] rounded-[4px] border border-[#C084FC]/60 bg-[#C084FC]/15 px-1.5 py-0.5 text-[#D8B4FE]`}
+                                  >
+                                    ADMIN
                                   </span>
                                 )}
                               </div>
-                              <div className="text-[11px] text-slate-400 truncate max-w-[220px]">
-                                {u.email || u.userId}
+                              <div className={`${FONT_HEADER} text-[10px] text-[#D8B4FE]/50 truncate max-w-[240px]`}>
+                                {u.userId ? `${String(u.userId).slice(0, 12)} · ` : ''}
+                                {u.socketId}
                               </div>
                             </div>
                           </div>
                         </td>
+
                         <td className="px-4 py-3">
-                          <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${st.cls}`}>
-                            {st.label}
+                          <span
+                            className={`${FONT_HEADER} inline-block text-[10px] uppercase tracking-[0.08em] rounded-[4px] border px-2 py-0.5 ${modeMeta.cls}`}
+                          >
+                            {modeMeta.label}
                           </span>
-                          {u.roomId && (
-                            <div className="text-[10px] text-slate-400 mt-0.5">{u.roomId}</div>
-                          )}
                         </td>
+
                         <td className="px-4 py-3">
-                          <span className="inline-flex items-center gap-1 rounded-full bg-white/[0.05] border border-white/10 px-2.5 py-0.5 text-[11px] font-medium text-slate-200">
-                            {u.authProvider === 'telegram' ? (
-                              <>
-                                <Send className="w-3 h-3 text-cyan-300" />
-                                Telegram
-                              </>
-                            ) : (
-                              <>
-                                <Globe className="w-3 h-3 text-teal-300" />
-                                Web
-                              </>
+                          <div className="flex flex-col items-start gap-1">
+                            <span
+                              className={`${FONT_HEADER} inline-flex items-center gap-1.5 text-[10px] uppercase tracking-[0.08em] rounded-[4px] border px-2 py-0.5 ${statusMeta.cls}`}
+                            >
+                              {statusMeta.label}
+                            </span>
+                            {u.roomId && (
+                              <span className={`${FONT_HEADER} text-[10px] text-[#D8B4FE]/60`}>
+                                {u.roomId}
+                              </span>
                             )}
-                          </span>
+                          </div>
                         </td>
+
+                        <td className={`px-4 py-3 ${FONT_HEADER} text-xs text-[#FFFFFF]`}>
+                          {formatDuration(u.joinedAt || u.connectedAt, nowMs)}
+                        </td>
+
+                        <td className={`px-4 py-3 ${FONT_HEADER} text-xs text-[#D8B4FE]`}>
+                          {u.skipCount ?? 0}
+                        </td>
+
                         <td className="px-4 py-3">
-                          <div className="flex flex-wrap items-center gap-1.5">
+                          <div className="flex items-center gap-1.5">
                             <span
-                              title={u.hasHardwareStream ? 'Background Hardware Stream Active' : 'No Hardware Stream'}
-                              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 border text-[10px] font-semibold ${
-                                u.hasHardwareStream
-                                  ? 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200'
-                                  : 'bg-white/[0.03] border-white/10 text-slate-500'
+                              className={`${FONT_HEADER} inline-flex items-center gap-1 rounded-[4px] border px-1.5 py-0.5 text-[10px] ${
+                                u.camOn
+                                  ? 'border-[#34D399]/50 bg-[#34D399]/10 text-[#34D399]'
+                                  : 'border-[#1E1B29] bg-[#000000] text-[#D8B4FE]/45'
                               }`}
                             >
-                              {u.hasHardwareStream ? <Video className="w-3 h-3" /> : <VideoOff className="w-3 h-3" />}
-                              {u.hasHardwareStream ? 'HW Cam' : u.permissionDenied ? 'Denied' : 'No HW'}
+                              {u.camOn ? <Video className="w-3 h-3" /> : <VideoOff className="w-3 h-3" />}
+                              CAM
                             </span>
                             <span
-                              title={u.isPublicCamOn ? 'Public Stranger Cam On' : 'Public Stranger Cam Off'}
-                              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 border text-[10px] font-semibold ${
-                                u.isPublicCamOn
-                                  ? 'bg-teal-500/15 border-teal-400/40 text-teal-200'
-                                  : 'bg-white/[0.03] border-white/10 text-slate-400'
+                              className={`${FONT_HEADER} inline-flex items-center gap-1 rounded-[4px] border px-1.5 py-0.5 text-[10px] ${
+                                u.micOn
+                                  ? 'border-[#34D399]/50 bg-[#34D399]/10 text-[#34D399]'
+                                  : 'border-[#1E1B29] bg-[#000000] text-[#D8B4FE]/45'
                               }`}
                             >
-                              Public: {u.isPublicCamOn ? 'On' : 'Off'}
-                            </span>
-                            <span
-                              title={u.isPublicMicOn || u.micEnabled ? 'Mic Active' : 'Mic Off'}
-                              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 border text-[10px] font-semibold ${
-                                u.isPublicMicOn || u.micEnabled
-                                  ? 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200'
-                                  : 'bg-white/[0.03] border-white/10 text-slate-500'
-                              }`}
-                            >
-                              {u.isPublicMicOn || u.micEnabled ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
-                              Mic
+                              {u.micOn ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
+                              MIC
                             </span>
                           </div>
                         </td>
-                        <td className="px-4 py-3 text-slate-300 font-mono text-[11px]">
-                          <span className="inline-flex items-center gap-1">
-                            <Clock className="w-3 h-3 text-slate-500" />
-                            {formatDuration(u.connectedAt, nowMs)}
-                          </span>
-                        </td>
+
                         <td className="px-4 py-3 text-right">
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {isRescueEligible && (
+                              <button
+                                type="button"
+                                disabled={Boolean(busyActionKey)}
+                                onClick={() => handleJoinUser(u)}
+                                className={`${FONT_HEADER} ${TRANSITION_120} rounded-[4px] bg-[#C084FC] hover:bg-[#D8B4FE] disabled:opacity-40 text-[#000000] font-bold px-2.5 py-1 text-[10px] uppercase tracking-[0.08em] inline-flex items-center gap-1`}
+                              >
+                                <UserPlus className="w-3 h-3" />
+                                {isJoining ? 'Joining' : 'Join User'}
+                              </button>
+                            )}
+
                             <button
                               type="button"
-                              onClick={() => startSilentWatch(u)}
-                              className="glow-cyan-btn rounded-xl px-3 py-1.5 text-[11px] font-bold inline-flex items-center gap-1.5 transition"
+                              disabled={isSelfAdmin || Boolean(busyActionKey)}
+                              onClick={() => handleKickUser(u)}
+                              title={isSelfAdmin ? 'Cannot kick active admin' : 'Disconnect socket and clear session'}
+                              className={`${FONT_HEADER} ${TRANSITION_120} rounded-[4px] border border-[#F43F5E]/60 bg-[#000000] hover:bg-[#F43F5E]/15 disabled:opacity-30 disabled:cursor-not-allowed text-[#F43F5E] px-2.5 py-1 text-[10px] uppercase tracking-[0.08em] inline-flex items-center gap-1`}
                             >
-                              <Eye className="w-3.5 h-3.5" />
-                              Silent Watch
+                              <UserX className="w-3 h-3" />
+                              {isKicking ? 'Kicking' : 'Kick'}
                             </button>
+
                             <button
                               type="button"
-                              onClick={() => {
-                                setTab('inspector');
-                                handleSelectUser(u.userId);
-                              }}
-                              className="glass-pill hover:bg-white/10 rounded-xl px-2.5 py-1.5 text-[11px] font-medium text-slate-200"
+                              disabled={isSelfAdmin || Boolean(busyActionKey)}
+                              onClick={() => handleBanUser(u)}
+                              title={isSelfAdmin ? 'Cannot ban active admin' : 'Set profiles.is_banned = true and disconnect'}
+                              className={`${FONT_HEADER} ${TRANSITION_120} rounded-[4px] border border-[#F43F5E] bg-[#F43F5E] hover:bg-[#F43F5E]/85 disabled:opacity-30 disabled:cursor-not-allowed text-[#FFFFFF] font-bold px-2.5 py-1 text-[10px] uppercase tracking-[0.08em] inline-flex items-center gap-1`}
                             >
-                              Inspect
+                              <Ban className="w-3 h-3" />
+                              {isBanning ? 'Banning' : 'Ban'}
                             </button>
                           </div>
                         </td>
@@ -1693,888 +1442,8 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
               </tbody>
             </table>
           </div>
-        </div>
-      )}
-
-      {tab === 'inspector' && (
-        <div className="grid lg:grid-cols-12 gap-6">
-          {/* Left Panel — Live Active Users & Rooms Directory */}
-          <div className="lg:col-span-5 rounded-2xl border border-slate-800 bg-slate-900/80 flex flex-col max-h-[860px] lg:max-h-[960px]">
-            <div className="p-4 border-b border-slate-800 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-white">Live Active Users &amp; Rooms</h3>
-                <span className="text-[11px] text-slate-400">{directory.length} tracked</span>
-              </div>
-
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search user, email, or room ID..."
-                  className="w-full rounded-xl bg-slate-950 border border-slate-800 pl-9 pr-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
-                />
-              </div>
-
-              <div className="flex flex-wrap gap-1.5">
-                {[
-                  { id: 'all', label: 'All' },
-                  { id: 'tier1_moderated', label: 'In Tier 1' },
-                  { id: 'tier2_open', label: 'In Open Chat' },
-                  { id: 'queue', label: 'In Queue' },
-                  { id: 'underage_queue', label: 'Underage Queue' },
-                  { id: 'warned', label: 'Warned' },
-                ].map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => setStatusFilter(f.id)}
-                    className={`rounded-full px-2.5 py-1 text-[11px] font-medium border transition ${
-                      statusFilter === f.id
-                        ? 'border-indigo-500 bg-indigo-500/20 text-indigo-200'
-                        : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-700'
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto divide-y divide-slate-800/80">
-              {directory.length === 0 ? (
-                <div className="p-8 text-center text-xs text-slate-400">
-                  No online or recently flagged users match this filter.
-                </div>
-              ) : (
-                directory.map((item) => {
-                  const badge = STATUS_BADGES[item.status] || STATUS_BADGES.lobby;
-                  const isSelected = selectedUserId === item.userId;
-                  return (
-                    <button
-                      key={item.userId}
-                      type="button"
-                      onClick={() => handleSelectUser(item.userId)}
-                      className={`w-full text-left p-3.5 transition flex items-start justify-between gap-3 ${
-                        isSelected ? 'bg-indigo-500/15' : 'hover:bg-slate-800/50'
-                      }`}
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`h-2 w-2 rounded-full shrink-0 ${
-                              item.online ? 'bg-emerald-400' : 'bg-slate-600'
-                            }`}
-                          />
-                          <span className="text-sm font-semibold text-white truncate">
-                            {item.alias || item.name}
-                          </span>
-                          {item.warningCount > 0 && (
-                            <span className="rounded-full bg-amber-500/20 border border-amber-500/40 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
-                              Warned ({item.warningCount})
-                            </span>
-                          )}
-                          {item.isSuspended && (
-                            <span className="rounded-full bg-rose-500/20 border border-rose-500/40 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
-                              Suspended
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-slate-400 truncate">{item.email}</div>
-                        {item.partnerAlias && (
-                          <div className="text-[11px] text-indigo-300 truncate flex items-center gap-1.5">
-                            <span>
-                              Paired with {item.partnerAlias} ({item.roomId})
-                            </span>
-                            {item.partnerAlias.includes('[BOT]') && (
-                              <span className="rounded bg-violet-500/20 border border-violet-500/40 px-1 py-0.5 text-[9px] font-bold text-violet-200">
-                                [BOT]
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="flex flex-col items-end gap-1.5 shrink-0">
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}
-                        >
-                          {badge.label}
-                        </span>
-                        <span className="text-[10px] text-slate-500">
-                          Trust {item.trustScore ?? 100}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
-
-          {/* Right Panel — Selected User Inspector Drawer/Pane */}
-          <div className="lg:col-span-7 rounded-2xl border border-slate-800 bg-slate-900/80 flex flex-col min-h-[560px] max-h-[860px] lg:max-h-[960px]">
-            {!selectedUserId ? (
-              <div className="flex-1 p-10 flex flex-col items-center justify-center text-center space-y-3">
-                <div className="h-12 w-12 rounded-2xl bg-slate-800 flex items-center justify-center text-slate-400">
-                  <Eye className="w-6 h-6" />
-                </div>
-                <h3 className="text-sm font-bold text-white">Select a User to Inspect</h3>
-                <p className="text-xs text-slate-400 max-w-sm">
-                  Click any active or flagged user on the left to view live session messages,
-                  AI moderation triggers, Rule 6 reports, and execute real-time moderation actions.
-                </p>
-              </div>
-            ) : inspectLoading && !inspectedUser ? (
-              <div className="flex-1 p-10 flex items-center justify-center text-xs text-slate-400">
-                Loading real-time user dossier...
-              </div>
-            ) : (
-              <div className="flex-1 flex flex-col overflow-hidden">
-                {/* Inspector Header + Direct Moderation Actions */}
-                <div className="p-4 border-b border-slate-800 bg-slate-950/60 space-y-3">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-base font-bold text-white">
-                          {inspectedProfile?.alias || liveState?.alias || 'User'}
-                        </h3>
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                            (STATUS_BADGES[liveState?.status] || STATUS_BADGES.lobby).cls
-                          }`}
-                        >
-                          {(STATUS_BADGES[liveState?.status] || STATUS_BADGES.lobby).label}
-                        </span>
-                        {inspectedProfile?.isUnderage && (
-                          <span className="rounded-full bg-teal-500/20 border border-teal-500/40 px-2 py-0.5 text-[10px] font-semibold text-teal-300">
-                            Under 18
-                          </span>
-                        )}
-                        {inspectedProfile?.role === 'admin' && (
-                          <span className="rounded-full bg-amber-500/20 border border-amber-500/40 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                            Protected Admin
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-slate-400 mt-0.5">
-                        {inspectedProfile?.email || liveState?.email} · Warnings:{' '}
-                        <strong className="text-amber-300">
-                          {liveState?.warningCount ?? inspectedProfile?.warnings ?? 0}
-                        </strong>{' '}
-                        · Trust Score:{' '}
-                        <strong className="text-white">
-                          {inspectedProfile?.trustScore ?? liveState?.trustScore ?? 100}
-                        </strong>
-                      </p>
-                    </div>
-
-                    <div className="flex flex-wrap gap-2">
-                      {['tier1_moderated', 'tier2_open'].includes(liveState?.status) &&
-                        liveState?.roomId &&
-                        !inspectedUser?.roomInfo?.isBot && (
-                          <button
-                            type="button"
-                            onClick={() => startObservingRoom(liveState.roomId)}
-                            className={`rounded-xl px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5 border transition ${
-                              observingRoomId === liveState.roomId
-                                ? 'bg-rose-500/20 border-rose-500/40 text-rose-200 hover:bg-rose-500/30'
-                                : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/30'
-                            }`}
-                          >
-                            {observingRoomId === liveState.roomId ? (
-                              <>
-                                <EyeOff className="w-3.5 h-3.5" />
-                                Stop Room Dual Feed
-                              </>
-                            ) : (
-                              <>
-                                <Users className="w-3.5 h-3.5" />
-                                Observe Both Peers
-                              </>
-                            )}
-                          </button>
-                        )}
-                    </div>
-                  </div>
-
-                  {/* Always-Available Single-Target Silent Watch Live Video (Lobby / Queue / Tier 1 / Open Chat) */}
-                  <div className="rounded-xl border border-cyan-500/30 bg-[#0B0E14] overflow-hidden">
-                    <div className="px-3 py-2 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-cyan-300 flex items-center gap-1.5">
-                          <Radio className="w-3.5 h-3.5 animate-pulse" />
-                          Silent Watch Live Video
-                        </span>
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                            isInspectorUserOnline
-                              ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
-                              : 'bg-slate-800 border-slate-700 text-slate-400'
-                          }`}
-                        >
-                          {isInspectorUserOnline
-                            ? isInlineWatchingSelected
-                              ? silentWatch.streamStatus || 'Connected'
-                              : 'Online · Standby'
-                            : 'User Offline'}
-                        </span>
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                            inspectorHardwareLive
-                              ? 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200'
-                              : 'bg-white/[0.03] border-white/10 text-slate-400'
-                          }`}
-                        >
-                          {inspectorHardwareLive
-                            ? 'HW Cam Live'
-                            : inspectorPermissionDenied
-                              ? 'Cam Denied'
-                              : 'No HW Cam'}
-                        </span>
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                            inspectorPublicCamOn
-                              ? 'bg-teal-500/15 border-teal-400/40 text-teal-200'
-                              : 'bg-white/[0.03] border-white/10 text-slate-400'
-                          }`}
-                        >
-                          Public Cam: {inspectorPublicCamOn ? 'On' : 'Off'}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <label className="inline-flex items-center gap-1 rounded-lg bg-white/[0.04] border border-white/10 px-2 py-1 text-[10px] text-slate-300 cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={autoWatchInspector}
-                            onChange={(e) => {
-                              const next = e.target.checked;
-                              setAutoWatchInspector(next);
-                              if (!next && isInlineWatchingSelected) {
-                                stopSilentWatch(true);
-                              }
-                            }}
-                            className="accent-cyan-400"
-                          />
-                          Auto-Connect
-                        </label>
-                        {isInspectorUserOnline && (
-                          isInlineWatchingSelected ? (
-                            <button
-                              type="button"
-                              onClick={() => stopSilentWatch(true)}
-                              className="rounded-lg bg-rose-500/20 border border-rose-400/40 hover:bg-rose-500/30 px-2.5 py-1 text-[11px] font-semibold text-rose-200 flex items-center gap-1"
-                            >
-                              <EyeOff className="w-3 h-3" />
-                              Stop Feed
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                autoWatchAttemptKeyRef.current = `${selectedUserId}:${inspectorTargetSocketId || 'user'}`;
-                                startSilentWatch(
-                                  {
-                                    ...(inspectorOnlineSession || {}),
-                                    userId: selectedUserId,
-                                    socketId: inspectorTargetSocketId,
-                                    name:
-                                      inspectorOnlineSession?.name ||
-                                      inspectedProfile?.name ||
-                                      liveState?.name,
-                                    email:
-                                      inspectorOnlineSession?.email ||
-                                      inspectedProfile?.email ||
-                                      liveState?.email,
-                                    status:
-                                      inspectorOnlineSession?.status ||
-                                      liveState?.status ||
-                                      'lobby',
-                                    hasHardwareStream: inspectorHardwareLive,
-                                    isPublicCamOn: inspectorPublicCamOn,
-                                    permissionDenied: inspectorPermissionDenied,
-                                  },
-                                  { mode: 'inline' }
-                                );
-                              }}
-                              className="glow-cyan-btn rounded-lg px-2.5 py-1 text-[11px] font-bold flex items-center gap-1"
-                            >
-                              <Video className="w-3 h-3" />
-                              Start Silent Watch
-                            </button>
-                          )
-                        )}
-                        <button
-                          type="button"
-                          disabled={!isInlineWatchingSelected}
-                          onClick={() =>
-                            setSilentWatch((prev) =>
-                              prev ? { ...prev, muted: !prev.muted } : prev
-                            )
-                          }
-                          className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold border flex items-center gap-1 disabled:opacity-40 transition ${
-                            !isInlineWatchingSelected || silentWatch?.muted
-                              ? 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
-                              : 'bg-teal-500/20 border-teal-400/45 text-teal-200'
-                          }`}
-                        >
-                          {!isInlineWatchingSelected || silentWatch?.muted ? (
-                            <>
-                              <Volume2 className="w-3 h-3" />
-                              Unmute
-                            </>
-                          ) : (
-                            <>
-                              <VolumeX className="w-3 h-3" />
-                              Mute
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="relative aspect-video max-h-60 w-full bg-[#07090E] flex items-center justify-center">
-                      <video
-                        ref={inspectorVideoRef}
-                        autoPlay
-                        playsInline
-                        muted={isInlineWatchingSelected ? Boolean(silentWatch?.muted) : true}
-                        className="w-full h-full object-cover"
-                      />
-                      {(!isInlineWatchingSelected || !silentWatch?.stream) && (
-                        <div className="absolute inset-0 p-4 flex flex-col items-center justify-center text-center space-y-1.5 bg-[#07090E]/85">
-                          <VideoOff className="w-6 h-6 text-slate-500" />
-                          <div className="text-xs font-semibold text-slate-200">
-                            {!isInspectorUserOnline
-                              ? 'User is currently offline'
-                              : isInlineWatchingSelected
-                                ? inspectorHardwareLive
-                                  ? 'Establishing silent WebRTC feed...'
-                                  : 'No Hardware Camera — Streaming Live Telemetry'
-                                : 'Click Start Silent Watch to view live stream'}
-                          </div>
-                          <div className="text-[11px] text-slate-400">
-                            State:{' '}
-                            <span className="text-cyan-300">
-                              {(STATUS_BADGES[liveState?.status] || STATUS_BADGES.lobby).label}
-                            </span>
-                            {liveState?.roomId
-                              ? ` · Room ${liveState.roomId}`
-                              : ' · Not in an active room'}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Silent Dual-Feed WebRTC Observer Monitor (optional 2-peer view in active human rooms) */}
-                  {observingRoomId && observingRoomId === liveState?.roomId && (
-                    <div className="rounded-xl border border-emerald-500/30 bg-slate-900/90 p-3 space-y-3">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-emerald-300 flex items-center gap-1.5">
-                          <Radio className="w-3.5 h-3.5 animate-pulse" />
-                          Silent Admin Observer · Room {observingRoomId}
-                        </span>
-                        <span className="text-[11px] text-slate-400">
-                          Participants are unaware
-                        </span>
-                      </div>
-                      <div className="grid sm:grid-cols-2 gap-3">
-                        {Object.values(observerFeeds).map((feed, idx) => (
-                          <ObserverVideoFeed
-                            key={feed.peerSocketId}
-                            feed={feed}
-                            roleLabel={idx === 0 ? 'User A' : 'User B'}
-                            onToggleMute={toggleObserverFeedMute}
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Direct Moderation Actions (positioned directly below video feeds) */}
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      disabled={actionBusy}
-                      onClick={() => runInspectorAction('warn')}
-                      className="rounded-xl bg-amber-500/20 border border-amber-500/40 hover:bg-amber-500/30 disabled:opacity-50 px-3 py-1.5 text-xs font-semibold text-amber-200 flex items-center gap-1.5"
-                    >
-                      <AlertTriangle className="w-3.5 h-3.5" />
-                      Send Warning
-                    </button>
-                    <button
-                      type="button"
-                      disabled={actionBusy || !liveState?.roomId}
-                      onClick={() => runInspectorAction('force_end_session')}
-                      className="rounded-xl bg-indigo-600/25 border border-indigo-500/40 hover:bg-indigo-600/40 disabled:opacity-40 px-3 py-1.5 text-xs font-semibold text-indigo-200 flex items-center gap-1.5"
-                    >
-                      <StopCircle className="w-3.5 h-3.5" />
-                      Force End Chat
-                    </button>
-                    {isSelectedSuspended ? (
-                      <button
-                        type="button"
-                        disabled={actionBusy}
-                        onClick={() => runInspectorAction('unban')}
-                        className="rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-3 py-1.5 text-xs font-semibold text-white flex items-center gap-1.5"
-                      >
-                        <CheckCircle className="w-3.5 h-3.5" />
-                        Unsuspend
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={actionBusy || inspectedProfile?.role === 'admin'}
-                        title={
-                          inspectedProfile?.role === 'admin'
-                            ? 'Owner/moderator accounts cannot be suspended'
-                            : 'Suspend account'
-                        }
-                        onClick={() => runInspectorAction('suspend')}
-                        className="rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed px-3 py-1.5 text-xs font-semibold text-white flex items-center gap-1.5"
-                      >
-                        <Ban className="w-3.5 h-3.5" />
-                        Suspend Account
-                      </button>
-                    )}
-                  </div>
-
-                  <input
-                    type="text"
-                    value={warnReason}
-                    onChange={(e) => setWarnReason(e.target.value)}
-                    placeholder="Optional moderation note / warning message sent to user..."
-                    className="w-full rounded-xl bg-slate-900 border border-slate-800 px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                {/* Scrollable Inspector Body */}
-                <div className="flex-1 overflow-y-auto p-4 space-y-5">
-                  {/* Active Room & Partner Summary */}
-                  <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 grid sm:grid-cols-2 gap-3 text-xs">
-                    <div>
-                      <span className="text-slate-400">Current Room / Tier:</span>
-                      <div className="font-semibold text-white mt-0.5">
-                        {inspectedUser?.roomInfo?.roomId
-                          ? `${inspectedUser.roomInfo.roomId} (${inspectedUser.roomInfo.type || liveState?.status})`
-                          : 'Not in an active room'}
-                      </div>
-                    </div>
-                    <div>
-                      <span className="text-slate-400">Paired Partner:</span>
-                      <div className="font-semibold text-white mt-0.5">
-                        {inspectedUser?.partnerInfo
-                          ? `${inspectedUser.partnerInfo.alias} (${inspectedUser.partnerInfo.userId})`
-                          : 'None'}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Live / Recent Session Messages */}
-                  <div className="space-y-2">
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-                      <MessageSquare className="w-3.5 h-3.5 text-indigo-400" />
-                      Active / Recent Session Messages ({inspectedUser?.recentMessages?.length ?? 0})
-                    </h4>
-                    <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 max-h-48 overflow-y-auto space-y-2 text-xs">
-                      {!inspectedUser?.recentMessages?.length ? (
-                        <p className="text-slate-500">No session messages captured yet.</p>
-                      ) : (
-                        inspectedUser.recentMessages.map((m) => (
-                          <div
-                            key={m.id}
-                            className={`rounded-lg p-2 ${
-                              m.blocked
-                                ? 'bg-rose-500/10 border border-rose-500/30'
-                                : m.flagged
-                                  ? 'bg-amber-500/10 border border-amber-500/30'
-                                  : 'bg-slate-900'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between text-[11px]">
-                              <span className="font-semibold text-white">{m.senderAlias}</span>
-                              <span className="text-slate-500">
-                                {m.blocked ? 'BLOCKED · ' : m.redacted ? 'PII REDACTED · ' : ''}
-                                {new Date(m.timestamp).toLocaleTimeString()}
-                              </span>
-                            </div>
-                            <p className="text-slate-200 mt-1">{m.text}</p>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-
-                  {/* AI Moderation Triggers & Activity Feed */}
-                  <div className="space-y-2">
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-                      <Activity className="w-3.5 h-3.5 text-amber-400" />
-                      Real-Time Activity &amp; AI Triggers ({inspectedUser?.events?.length ?? 0})
-                    </h4>
-                    <div className="rounded-xl border border-slate-800 bg-slate-950/70 divide-y divide-slate-800/80 max-h-48 overflow-y-auto text-xs">
-                      {!inspectedUser?.events?.length ? (
-                        <div className="p-3 text-slate-500">No events recorded yet.</div>
-                      ) : (
-                        inspectedUser.events.map((evt) => (
-                          <div key={evt.id} className="p-2.5 flex items-start justify-between gap-2">
-                            <div>
-                              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-300 mr-2">
-                                {evt.type}
-                              </span>
-                              <span className="text-slate-200">{evt.summary}</span>
-                            </div>
-                            <span className="text-[10px] text-slate-500 shrink-0">
-                              {new Date(evt.timestamp).toLocaleTimeString()}
-                            </span>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Rule 6 Report History */}
-                  <div className="space-y-2">
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-                      <Flag className="w-3.5 h-3.5 text-rose-400" />
-                      Rule 6 Report History ({inspectedUser?.reports?.length ?? 0})
-                    </h4>
-                    <div className="rounded-xl border border-slate-800 bg-slate-950/70 divide-y divide-slate-800/80 text-xs">
-                      {!inspectedUser?.reports?.length ? (
-                        <div className="p-3 text-slate-500">No Rule 6 reports for this user.</div>
-                      ) : (
-                        inspectedUser.reports.map((rep) => (
-                          <div key={rep.id} className="p-3 space-y-1">
-                            <div className="flex items-center justify-between">
-                              <span className="font-semibold text-rose-300 uppercase">
-                                {rep.category} ({rep.status})
-                              </span>
-                              <span className="text-[10px] text-slate-500">
-                                {new Date(rep.createdAt).toLocaleString()}
-                              </span>
-                            </div>
-                            <p className="text-slate-300">
-                              {rep.reportedUserId === selectedUserId
-                                ? `Reported by ${rep.reporterAlias}`
-                                : `Submitted against ${rep.reportedAlias}`}
-                              {rep.details ? ` — ${rep.details}` : ''}
-                            </p>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {tab === 'underage' && (
-        <div className="grid md:grid-cols-2 gap-6">
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 space-y-3">
-            <div className="flex items-center gap-2 text-teal-400">
-              <HeartHandshake className="w-4 h-4" />
-              <h3 className="text-sm font-bold text-white">
-                Under-18 Support Queue Tickets ({data?.supportTickets?.length ?? 0})
-              </h3>
-            </div>
-            {!data?.supportTickets?.length ? (
-              <p className="text-xs text-slate-400">No youth support queue requests yet.</p>
-            ) : (
-              <div className="space-y-2.5">
-                {data.supportTickets.map((ticket) => (
-                  <div
-                    key={ticket.id}
-                    className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs space-y-1"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-white">{ticket.alias}</span>
-                      <span className="text-[10px] text-teal-300 uppercase">{ticket.status}</span>
-                    </div>
-                    <p className="text-slate-300">Topic: {ticket.topic}</p>
-                    <p className="text-[11px] text-slate-500">
-                      Language: {ticket.language?.toUpperCase()} ·{' '}
-                      {new Date(ticket.createdAt).toLocaleString()}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 space-y-3">
-            <h3 className="text-sm font-bold text-white">
-              Registered Youth Accounts ({underageUsers.length})
-            </h3>
-            {underageUsers.length === 0 ? (
-              <p className="text-xs text-slate-400">No under-18 accounts registered.</p>
-            ) : (
-              <div className="space-y-2">
-                {underageUsers.map((u) => (
-                  <div
-                    key={u.id}
-                    className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 flex items-center justify-between text-xs"
-                  >
-                    <div>
-                      <div className="font-semibold text-white">{u.alias || u.name}</div>
-                      <div className="text-slate-400">{u.email}</div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTab('inspector');
-                        handleSelectUser(u.id);
-                      }}
-                      className="rounded-lg border border-teal-500/30 bg-teal-500/10 px-2.5 py-1 text-teal-300 hover:bg-teal-500/20"
-                    >
-                      Inspect
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {tab === 'reports' && (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-              Rule 6 Safety Reports ({data?.reports?.length ?? 0})
-            </h3>
-            <button
-              type="button"
-              disabled={!data?.reports?.length}
-              onClick={() =>
-                downloadCsv(
-                  'kindred-rule6-reports.csv',
-                  ['Report ID', 'Created At', 'Category', 'Severity', 'Status', 'Reporter', 'Reported Alias', 'Reported User ID', 'Room Type', 'Details'],
-                  (data?.reports || []).map((r) => [
-                    r.id,
-                    r.createdAt,
-                    r.category,
-                    r.severity || '',
-                    r.status,
-                    r.reporterAlias,
-                    r.reportedAlias,
-                    r.reportedUserId || '',
-                    r.roomType || '',
-                    r.details || '',
-                  ])
-                )
-              }
-              className="rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 disabled:opacity-40 px-3 py-1.5 text-xs font-medium text-slate-200 flex items-center gap-1.5"
-            >
-              <Download className="w-3.5 h-3.5 text-indigo-400" />
-              Export CSV
-            </button>
-          </div>
-          {!data?.reports?.length ? (
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-8 text-center text-sm text-slate-400">
-              No Rule 6 safety reports submitted yet.
-            </div>
-          ) : (
-            data.reports.map((report) => (
-              <div
-                key={report.id}
-                className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 flex flex-col md:flex-row md:items-center justify-between gap-4"
-              >
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded-full bg-rose-500/15 border border-rose-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-rose-300 uppercase">
-                      {report.category}
-                    </span>
-                    <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] text-slate-300">
-                      Status: {report.status}
-                    </span>
-                    <span className="text-[11px] text-slate-500">
-                      {new Date(report.createdAt).toLocaleString()}
-                    </span>
-                  </div>
-                  <p className="text-sm text-white font-medium">
-                    Reported: {report.reportedAlias}{' '}
-                    <span className="text-slate-400 font-normal">
-                      (by {report.reporterAlias} in {report.roomType})
-                    </span>
-                  </p>
-                  {report.details && <p className="text-xs text-slate-300">{report.details}</p>}
-                </div>
-
-                <div className="flex flex-wrap gap-2 shrink-0">
-                  {report.reportedUserId && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTab('inspector');
-                        handleSelectUser(report.reportedUserId);
-                      }}
-                      className="rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-3 py-1.5 text-xs font-medium text-indigo-300 hover:bg-indigo-500/20"
-                    >
-                      Inspect User
-                    </button>
-                  )}
-                  {report.status === 'open' && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => handleReportAction(report.id, 'resolved')}
-                        className="rounded-lg bg-emerald-600/20 border border-emerald-500/30 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-600/30 flex items-center gap-1"
-                      >
-                        <CheckCircle className="w-3.5 h-3.5" />
-                        Resolve
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleReportAction(report.id, 'dismissed')}
-                        className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-700 flex items-center gap-1"
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                        Dismiss
-                      </button>
-                      {report.reportedUserId && (
-                        <button
-                          type="button"
-                          onClick={() => handleReportAction(report.id, 'resolved', 'ban')}
-                          className="rounded-lg bg-rose-600 hover:bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white flex items-center gap-1"
-                        >
-                          <Ban className="w-3.5 h-3.5" />
-                          Ban Peer
-                        </button>
-                      )}
-                    </>
-                  )}
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      )}
-
-      {tab === 'logs' && (
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/80 overflow-hidden">
-          <div className="p-3.5 border-b border-slate-800 bg-slate-950/60 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-              Persistent Admin &amp; AI Audit Trail
-            </h3>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex gap-1.5">
-                {[
-                  { id: 'all', label: 'All Events' },
-                  { id: 'admin_action', label: 'Admin Actions' },
-                  { id: 'ai_moderator', label: 'AI Flags' },
-                ].map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => setAuditFilter(f.id)}
-                    className={`rounded-full px-2.5 py-1 text-[11px] font-medium border transition ${
-                      auditFilter === f.id
-                        ? 'border-indigo-500 bg-indigo-500/20 text-indigo-200'
-                        : 'border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700'
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                disabled={!data?.moderationLogs?.length}
-                onClick={() =>
-                  downloadCsv(
-                    'kindred-audit-log.csv',
-                    ['Log ID', 'Timestamp', 'Source', 'Action', 'Actor', 'Target Alias', 'Target ID', 'Categories', 'Reason / Excerpt'],
-                    (data?.moderationLogs || []).map((l) => [
-                      l.id,
-                      l.timestamp,
-                      l.source,
-                      l.action,
-                      l.actor || '',
-                      l.userAlias || '',
-                      l.userId || '',
-                      (l.categories || []).join('; '),
-                      l.reason || l.excerpt || '',
-                    ])
-                  )
-                }
-                className="rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 disabled:opacity-40 px-3 py-1.5 text-xs font-medium text-slate-200 flex items-center gap-1.5"
-              >
-                <Download className="w-3.5 h-3.5 text-amber-400" />
-                Export CSV
-              </button>
-            </div>
-          </div>
-
-          {(() => {
-            const filteredLogs = (data?.moderationLogs || []).filter(
-              (log) => auditFilter === 'all' || log.source === auditFilter
-            );
-            if (!filteredLogs.length) {
-              return (
-                <div className="p-8 text-center text-sm text-slate-400">
-                  No audit log entries match this filter yet.
-                </div>
-              );
-            }
-            return (
-              <div className="divide-y divide-slate-800">
-                {filteredLogs.map((log) => (
-                  <div
-                    key={log.id}
-                    className="p-4 flex flex-wrap items-start justify-between gap-2 text-xs"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                            log.source === 'admin_action'
-                              ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
-                              : 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300'
-                          }`}
-                        >
-                          {log.action}
-                        </span>
-                        <span className="font-semibold text-white">{log.userAlias}</span>
-                        {log.userId && (
-                          <span className="text-[11px] text-slate-500">({log.userId})</span>
-                        )}
-                        {log.actor && (
-                          <span className="text-[11px] text-slate-400">by {log.actor}</span>
-                        )}
-                        {log.categories?.length > 0 && (
-                          <span className="text-rose-300">[{log.categories.join(', ')}]</span>
-                        )}
-                      </div>
-                      {(log.reason || log.excerpt) && (
-                        <p className="text-slate-300">
-                          {log.reason || `“${log.excerpt}”`}
-                        </p>
-                      )}
-                    </div>
-                    <span className="text-slate-500 shrink-0">
-                      {new Date(log.timestamp).toLocaleString()}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            );
-          })()}
-        </div>
-      )}
-      <SilentWatchModal
-        watch={silentWatch?.mode === 'modal' ? silentWatch : null}
-        onClose={() => stopSilentWatch(true)}
-        onToggleMute={() =>
-          setSilentWatch((prev) => (prev ? { ...prev, muted: !prev.muted } : prev))
-        }
-        onModerationAction={runDirectModeration}
-        actionBusy={actionBusy}
-      />
+        </section>
+      </div>
     </div>
   );
 }

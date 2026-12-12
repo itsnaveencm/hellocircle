@@ -1,195 +1,284 @@
 const crypto = require('crypto');
 const storage = require('../config/storage');
-const telemetry = require('../config/telemetry');
 const rateLimiter = require('../middleware/rateLimiter');
 const { moderateMessage, moderateMedia } = require('../middleware/aiModerator');
-const { generateBotReply } = require('../config/aiCompanion');
 const {
-  ICEBREAKER_PROMPTS,
+  findRoomBySocket,
   leaveCurrentRoom,
   broadcastPresence,
 } = require('./matchmakingHandler');
+const {
+  TRUTH_OR_DARE_DECK,
+  WOULD_YOU_RATHER_DECK,
+  NEVER_HAVE_I_EVER_DECK,
+  KISS_MARRY_SKIP_ARCHETYPES,
+  HOT_SEAT_QUESTIONS,
+  HOT_SEAT_PENALTIES,
+} = require('./gameDefinitions');
 
-const AUTO_COOLDOWN_MS = Number(process.env.AUTO_COOLDOWN_MS) || 10 * 60 * 1000;
-const CHAT_RATE_LIMIT = Number(process.env.CHAT_RATE_LIMIT) || 8;
+const CHAT_RATE_LIMIT = Number(process.env.CHAT_RATE_LIMIT) || 10;
 const CHAT_RATE_WINDOW_MS = Number(process.env.CHAT_RATE_WINDOW_MS) || 10000;
-const BOT_REPLY_MIN_MS = Number(process.env.BOT_REPLY_MIN_MS) || 1500;
-const BOT_REPLY_MAX_MS = Number(process.env.BOT_REPLY_MAX_MS) || 3000;
+const TRAVEL_TIMEOUT_MS = 30000;
+const HOT_SEAT_QUESTION_MS = 10000;
+const TRUTH_CARD_TIMEOUT_MS = 30000;
 
-const WOULD_YOU_RATHER_PROMPTS = [
-  { id: 'wyr_1', question: 'For creative focus, would you rather...', optionA: 'Work from a quiet mountain cabin', optionB: 'Work from a lively city cafe' },
-  { id: 'wyr_2', question: 'Would you rather have the ability to...', optionA: 'Speak every language fluently', optionB: 'Play every musical instrument' },
-  { id: 'wyr_3', question: 'On a free Sunday morning, would you rather...', optionA: 'Cook a slow brunch from scratch', optionB: 'Take a spontaneous sunrise walk' },
-  { id: 'wyr_4', question: 'Would you rather explore...', optionA: 'Deep ocean trenches in a submarine', optionB: 'Orbit Earth in a zero-gravity station' },
-  { id: 'wyr_5', question: 'In a great conversation, would you rather...', optionA: 'Debate big future ideas', optionB: 'Swap favorite nostalgic stories' },
-];
+const VALID_GAME_IDS = new Set([
+  'truth_or_dare',
+  'would_you_rather',
+  'never_have_i_ever',
+  'kiss_marry_skip',
+  'hot_seat',
+]);
 
-const EMOJI_CLUE_DECK = [
-  { word: 'Sunset', options: ['Sunset', 'Volcano', 'Birthday', 'Waterfall'], sampleEmojis: '🌅🌇✨' },
-  { word: 'Coffee', options: ['Coffee', 'Ice Cream', 'Sushi', 'Popcorn'], sampleEmojis: '☕🫘🌞' },
-  { word: 'Camping', options: ['Camping', 'Surfing', 'Skiing', 'Bowling'], sampleEmojis: '⛺🔥🌲' },
-  { word: 'Movie Night', options: ['Movie Night', 'Concert', 'Museum', 'Road Trip'], sampleEmojis: '🎬🍿🛋️' },
-  { word: 'Space', options: ['Space', 'Desert', 'Jungle', 'Arctic'], sampleEmojis: '🚀🪐⭐' },
-  { word: 'Rainy Day', options: ['Rainy Day', 'Heatwave', 'Snowman', 'Rainbow'], sampleEmojis: '🌧️☔🍵' },
-];
+function pickRandom(list, exclude = null) {
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const pool = exclude ? list.filter((item) => item !== exclude) : list;
+  const source = pool.length > 0 ? pool : list;
+  return source[Math.floor(Math.random() * source.length)];
+}
 
-function shuffleWithLieIndex(items, lieIndex) {
-  const tagged = items.map((text, idx) => ({ text, isLie: idx === lieIndex }));
-  for (let i = tagged.length - 1; i > 0; i -= 1) {
+function drawUnique(list, count = 3) {
+  const copy = [...list];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
     const j = Math.floor(Math.random() * (i + 1));
-    [tagged[i], tagged[j]] = [tagged[j], tagged[i]];
+    [copy[i], copy[j]] = [copy[j], copy[i]];
   }
-  return {
-    statements: tagged.map((t) => t.text),
-    lieIndex: tagged.findIndex((t) => t.isLie),
-  };
+  return copy.slice(0, count);
 }
 
-function anonymizeLabel(targetUserId, viewerUserId, isBotOrGuide = false) {
-  if (!targetUserId) return 'Stranger';
-  if (targetUserId === viewerUserId) return 'You';
-  if (
-    isBotOrGuide ||
-    targetUserId === 'guide_companion' ||
-    String(targetUserId).startsWith('bot_')
-  ) {
-    return 'AI Host';
-  }
-  return 'Stranger';
+function getPartnerSocketId(room, socketId) {
+  return room.users.find((sid) => sid !== socketId) || socketId;
 }
 
-function sanitizeGameForMember(game, viewerUserId) {
-  if (!game) return null;
-  if (game.type === 'two_truths') {
-    return {
-      ...game,
-      authorAlias: game.authorId ? anonymizeLabel(game.authorId, viewerUserId) : null,
-      guessedBy: game.guessedById
-        ? anonymizeLabel(game.guessedById, viewerUserId)
-        : game.guessedBy
-          ? 'Stranger'
-          : null,
-      lieIndex: game.revealed ? game.lieIndex : null,
-    };
+function clearGameTimer(room) {
+  if (room?.gameTimer) {
+    clearTimeout(room.gameTimer);
+    room.gameTimer = null;
   }
-  if (game.type === 'would_you_rather') {
-    const myVote = game.votes?.[viewerUserId]?.choice || null;
-    const voteValues = Object.values(game.votes || {}).map((v) => v.choice);
-    const matched = game.revealed && voteValues.length >= 2 ? voteValues[0] === voteValues[1] : null;
-    const anonymizedVotes = {};
-    if (game.revealed) {
-      for (const [uid, val] of Object.entries(game.votes || {})) {
-        anonymizedVotes[uid] = {
-          choice: val.choice,
-          alias: anonymizeLabel(uid, viewerUserId),
-        };
-      }
+}
+
+function scheduleHotSeatTimer(io, state, roomId, expectedRound, expectedQIdx) {
+  const room = state.activeRooms.get(roomId);
+  if (!room) return;
+  clearGameTimer(room);
+  room.gameTimer = setTimeout(() => {
+    const currentRoom = state.activeRooms.get(roomId);
+    const g = currentRoom?.activeGame;
+    if (
+      !currentRoom ||
+      !g ||
+      g.type !== 'hot_seat' ||
+      g.phase !== 'question' ||
+      g.round !== expectedRound ||
+      g.questionIndex !== expectedQIdx
+    ) {
+      return;
     }
+    g.answers[g.questionIndex] = {
+      question: g.questions?.[g.questionIndex] || '',
+      answer: null,
+      status: 'timeout',
+    };
+    g.phase = 'penalty';
+    g.deadline = null;
+    g.penaltyCard = pickRandom(HOT_SEAT_PENALTIES);
+    broadcastGameState(io, currentRoom);
+  }, HOT_SEAT_QUESTION_MS + 250);
+}
+
+function createInitialGameState(room, gameId, initiatorSocketId) {
+  const [userA, userB] = room.users;
+  const partnerSocketId = getPartnerSocketId(room, initiatorSocketId);
+
+  if (gameId === 'truth_or_dare') {
     return {
-      ...game,
-      myVote,
-      votedUserIds: Object.keys(game.votes || {}),
-      votes: anonymizedVotes,
-      matched,
+      type: 'truth_or_dare',
+      round: 1,
+      phase: 'choose', // 'choose' | 'truth_card' | 'fallback_dare' | 'write_dare' | 'custom_dare' | 'resolved'
+      chooserSocketId: initiatorSocketId,
+      writerSocketId: partnerSocketId,
+      choices: {},
+      selectedMode: null,
+      cardText: null,
+      customDareText: null,
+      deadline: null,
     };
   }
-  if (game.type === 'emoji_clue') {
-    const isClueGiver = game.clueGiverId === viewerUserId;
+
+  if (gameId === 'would_you_rather') {
     return {
-      ...game,
-      clueGiverAlias: anonymizeLabel(game.clueGiverId, viewerUserId),
-      guesserAlias: anonymizeLabel(game.guesserId, viewerUserId),
-      secretWord: isClueGiver || game.revealed ? game.secretWord : null,
+      type: 'would_you_rather',
+      round: 1,
+      phase: 'pick', // 'pick' | 'reveal' | 'followup' | 'followup_answered'
+      leadSocketId: initiatorSocketId,
+      promptIndex: 0,
+      prompt: WOULD_YOU_RATHER_DECK[0],
+      picks: {},
+      matched: null,
+      clash: false,
+      followUpUnlocked: false,
+      followUpOwnerSocketId: null,
+      followUpQuestion: null,
+      followUpAnswer: null,
+      matchedRounds: 0,
+      totalRevealed: 0,
+      chemistryPct: 0,
     };
   }
+
+  if (gameId === 'never_have_i_ever') {
+    return {
+      type: 'never_have_i_ever',
+      round: 1,
+      phase: 'statement', // 'statement' | 'mini_dare_write' | 'mini_dare_active'
+      cardIndex: 0,
+      prompt: NEVER_HAVE_I_EVER_DECK[0],
+      hearts: {
+        [userA]: 3,
+        [userB]: 3,
+      },
+      votes: {},
+      revealed: false,
+      confessionPromptFor: {},
+      confessions: {},
+      miniDareForSocketId: null,
+      miniDareWriterSocketId: null,
+      miniDareText: null,
+    };
+  }
+
+  if (gameId === 'kiss_marry_skip') {
+    return {
+      type: 'kiss_marry_skip',
+      round: 1,
+      phase: 'setup', // 'setup' | 'assign' | 'reveal'
+      setupReady: {},
+      cardsForPlayer: {},
+      assignments: {},
+    };
+  }
+
+  if (gameId === 'hot_seat') {
+    return {
+      type: 'hot_seat',
+      round: 1,
+      phase: 'question', // 'question' | 'penalty' | 'round_complete'
+      hotSeatSocketId: partnerSocketId,
+      questions: drawUnique(HOT_SEAT_QUESTIONS, 3),
+      questionIndex: 0,
+      deadline: Date.now() + HOT_SEAT_QUESTION_MS,
+      answers: [],
+      penaltyCard: null,
+    };
+  }
+
+  return null;
+}
+
+function sanitizeGameForSocket(game, room, viewerSocketId) {
+  if (!game) return null;
+  const partnerSocketId = getPartnerSocketId(room, viewerSocketId);
+
+  if (game.type === 'truth_or_dare') {
+    const bothChosen = room.users.every((sid) => Boolean(game.choices[sid]));
+    return {
+      ...game,
+      mySocketId: viewerSocketId,
+      partnerSocketId,
+      myChoice: game.choices[viewerSocketId] || null,
+      partnerLocked: Boolean(game.choices[partnerSocketId]),
+      choices: bothChosen ? game.choices : { [viewerSocketId]: game.choices[viewerSocketId] || null },
+    };
+  }
+
+  if (game.type === 'would_you_rather') {
+    const isRevealed = game.phase !== 'pick';
+    return {
+      ...game,
+      mySocketId: viewerSocketId,
+      partnerSocketId,
+      myPick: game.picks[viewerSocketId] || null,
+      partnerLocked: Boolean(game.picks[partnerSocketId]),
+      picks: isRevealed ? game.picks : { [viewerSocketId]: game.picks[viewerSocketId] || null },
+    };
+  }
+
+  if (game.type === 'never_have_i_ever') {
+    return {
+      ...game,
+      mySocketId: viewerSocketId,
+      partnerSocketId,
+      myVote: game.votes[viewerSocketId] || null,
+      partnerLocked: Boolean(game.votes[partnerSocketId]),
+      votes: game.revealed ? game.votes : { [viewerSocketId]: game.votes[viewerSocketId] || null },
+    };
+  }
+
+  if (game.type === 'kiss_marry_skip') {
+    const isReveal = game.phase === 'reveal';
+    return {
+      type: game.type,
+      round: game.round,
+      phase: game.phase,
+      mySocketId: viewerSocketId,
+      partnerSocketId,
+      setupReady: game.setupReady,
+      myCards: game.cardsForPlayer[viewerSocketId] || null,
+      myAssignments: game.assignments[viewerSocketId] || null,
+      partnerAssigned: Boolean(game.assignments[partnerSocketId]),
+      cardsForPlayer: isReveal ? game.cardsForPlayer : undefined,
+      assignments: isReveal ? game.assignments : undefined,
+    };
+  }
+
+  if (game.type === 'hot_seat') {
+    return {
+      ...game,
+      mySocketId: viewerSocketId,
+      partnerSocketId,
+      isMyHotSeat: game.hotSeatSocketId === viewerSocketId,
+    };
+  }
+
   return game;
 }
 
-function broadcastGameState(io, roomId, room) {
+function broadcastGameState(io, room) {
   if (!room) return;
-  for (const member of room.members) {
-    const payload = sanitizeGameForMember(room.game, member.userId);
-    io.to(member.socketId).emit('game:state', { roomId, game: payload });
-    io.to(member.socketId).emit('icebreaker:activity-state', { roomId, activity: payload });
-    const watchRoom = `watch:${member.socketId}`;
-    if (io.sockets.adapter.rooms.get(watchRoom)?.size > 0) {
-      io.to(watchRoom).emit('admin:silent-watch:state', {
-        targetSocketId: member.socketId,
-        activeGame: room.game || null,
-      });
-    }
+  for (const socketId of room.users) {
+    io.to(socketId).emit('game:state', {
+      roomId: room.roomId,
+      game: sanitizeGameForSocket(room.activeGame, room, socketId),
+    });
   }
-}
-
-function generateGuideReply(roomType, userText) {
-  const lower = userText.toLowerCase();
-  if (roomType === 'underage_support') {
-    if (lower.includes('stress') || lower.includes('anxious') || lower.includes('school')) {
-      return 'Thank you for sharing that. School and social pressure can feel heavy—taking one small step at a time helps. What is one thing within your control today?';
-    }
-    return 'I hear you. This is a calm, moderated space—feel free to share at your own pace, or explore the verified youth resources listed on the side.';
-  }
-  return 'Thanks for sharing! That is a thoughtful perspective. What part of that experience stood out most to you?';
 }
 
 function registerChatHandlers(io, socket, state) {
-  socket.on('chat:message', async ({ roomId, text, media } = {}) => {
-    const activeRoomId = state.socketToRoom.get(socket.id);
-    if (!roomId || activeRoomId !== roomId) {
+  socket.on('chat:message', ({ roomId, text, media } = {}) => {
+    const room = findRoomBySocket(state, socket.id);
+    if (!room || !roomId || room.roomId !== roomId) {
       return socket.emit('chat:error', { message: 'You are not connected to this chat room.' });
     }
 
-    const rate = rateLimiter.check(
-      'chat_message',
-      socket.user.id,
-      CHAT_RATE_LIMIT,
-      CHAT_RATE_WINDOW_MS
-    );
+    const rate = rateLimiter.check('chat_message', socket.user.id, CHAT_RATE_LIMIT, CHAT_RATE_WINDOW_MS);
     if (!rate.allowed) {
       return socket.emit('chat:moderation-alert', {
         roomId,
         action: 'rate_limit',
-        severity: 'medium',
-        categories: ['rate_limit'],
-        reason: `Slow down — maximum ${CHAT_RATE_LIMIT} messages per ${Math.round(
-          CHAT_RATE_WINDOW_MS / 1000
-        )} seconds.`,
+        reason: 'Slow down — too many messages sent.',
       });
-    }
-
-    const room = state.rooms.get(roomId);
-    if (!room) return;
-
-    room.hasMessages = true;
-    if (room.silenceTimer) {
-      clearTimeout(room.silenceTimer);
-      room.silenceTimer = null;
     }
 
     let sanitizedMedia = null;
     if (media) {
       const mediaCheck = moderateMedia(media, {
-        roomType: room.type,
-        isUnderage: Boolean(socket.user.isUnderage),
+        roomType: 'open',
+        isUnderage: false,
       });
       if (!mediaCheck.allowed) {
-        await storage.incrementStat('blockedMessages', 1);
-        await storage.addModerationLog({
-          source: 'ai_moderator',
-          roomId,
-          roomType: room.type,
-          userId: socket.user.id,
-          userAlias: socket.user.alias || socket.user.name,
-          action: mediaCheck.action,
-          severity: mediaCheck.severity,
-          categories: mediaCheck.categories,
-          excerpt: `[Media blocked: ${String(media.label || media.type || '').slice(0, 80)}]`,
-        });
-        state.notifyAdmins?.();
         return socket.emit('chat:moderation-alert', {
           roomId,
           action: mediaCheck.action,
-          severity: mediaCheck.severity,
           categories: mediaCheck.categories,
           reason: mediaCheck.reason,
         });
@@ -201,753 +290,563 @@ function registerChatHandlers(io, socket, state) {
     const moderation =
       rawText || !sanitizedMedia
         ? moderateMessage(rawText, {
-            roomType: room.type,
-            isUnderage: Boolean(socket.user.isUnderage),
+            roomType: 'open',
+            isUnderage: false,
+            adultUnlocked: room.mode === 'fling',
           })
         : {
             allowed: true,
             action: 'allow',
-            severity: 'none',
             categories: [],
             reason: null,
             sanitizedText: '',
             supportResources: null,
           };
 
-    await storage.incrementStat('totalMessages', 1);
-
-    if (moderation.categories.length > 0) {
-      await storage.addModerationLog({
-        source: 'ai_moderator',
-        roomId,
-        roomType: room.type,
-        userId: socket.user.id,
-        userAlias: socket.user.alias || socket.user.name,
-        action: moderation.action,
-        severity: moderation.severity,
-        categories: moderation.categories,
-        excerpt: String(text || '').slice(0, 140),
-      });
-
-      telemetry.recordEvent(socket.user.id, {
-        type: 'ai_flag',
-        severity: moderation.severity,
-        summary: `AI Moderator ${moderation.action} [${moderation.categories.join(', ')}]`,
-        meta: {
-          roomId,
-          roomType: room.type,
-          action: moderation.action,
-          categories: moderation.categories,
-          excerpt: String(text || '').slice(0, 140),
-        },
-      });
-      if (!moderation.allowed) {
-        const live = telemetry.getLiveUser(socket.user.id);
-        const nextWarnCount = (live?.warningCount ?? 0) + 1;
-        telemetry.updateUserStatus(socket.user.id, { warningCount: nextWarnCount });
-      }
-      state.notifyAdmins?.();
-
-      // Auto-Cooldown Escalation: 3 AI moderation flags within a single Tier 1 session
-      if (room.type === 'icebreaker') {
-        if (!room.aiFlagCounts) room.aiFlagCounts = new Map();
-        const nextFlags = (room.aiFlagCounts.get(socket.user.id) || 0) + 1;
-        room.aiFlagCounts.set(socket.user.id, nextFlags);
-
-        if (nextFlags >= 3) {
-          const cooldownUntil = Date.now() + AUTO_COOLDOWN_MS;
-          await storage.upsertUser({
-            id: socket.user.id,
-            cooldownUntil,
-            trustScore: Math.max(0, (socket.user.trustScore ?? 100) - 20),
-          });
-          await storage.addModerationLog({
-            source: 'ai_moderator',
-            action: 'auto_cooldown',
-            roomId,
-            roomType: room.type,
-            userId: socket.user.id,
-            userAlias: socket.user.alias || socket.user.name,
-            severity: 'high',
-            categories: ['auto_cooldown'],
-            reason: `Auto-ended Tier 1 session and applied 10-minute cooldown after ${nextFlags} AI moderation flags.`,
-          });
-          telemetry.recordEvent(socket.user.id, {
-            type: 'auto_cooldown',
-            severity: 'high',
-            summary: `Auto-cooldown (10m) triggered after ${nextFlags} AI flags in Tier 1 room ${roomId}`,
-            meta: { roomId, cooldownUntil },
-          });
-          telemetry.updateUserStatus(socket.user.id, {
-            cooldownUntil,
-            trustScore: Math.max(0, (socket.user.trustScore ?? 100) - 20),
-          });
-
-          leaveCurrentRoom(io, state, socket, 'auto_cooldown');
-          broadcastPresence(io, state);
-          state.notifyAdmins?.();
-
-          socket.emit('admin:session_terminated', {
-            reason:
-              'Your Tier 1 session was automatically ended after 3 AI moderation flags. A 10-minute queue cooldown is active.',
-            cooldownUntil,
-            timestamp: new Date().toISOString(),
-          });
-          return;
-        }
-      }
-    }
-
     if (!moderation.allowed) {
-      await storage.incrementStat('blockedMessages', 1);
-      telemetry.recordMessage(socket.user.id, {
-        id: `blocked_${crypto.randomUUID().slice(0, 8)}`,
-        roomId,
-        roomType: room.type,
-        senderId: socket.user.id,
-        senderAlias: socket.user.alias || socket.user.name,
-        text: String(text || '').slice(0, 300),
-        flagged: true,
-        blocked: true,
-        categories: moderation.categories,
-        timestamp: new Date().toISOString(),
-      });
-      socket.emit('chat:moderation-alert', {
+      return socket.emit('chat:moderation-alert', {
         roomId,
         action: moderation.action,
-        severity: moderation.severity,
         categories: moderation.categories,
         reason: moderation.reason,
         supportResources: moderation.supportResources,
       });
-      return;
     }
 
-    if (moderation.action === 'warn') {
-      socket.emit('chat:moderation-alert', {
-        roomId,
-        action: 'warn',
-        severity: moderation.severity,
-        categories: moderation.categories,
-        reason: moderation.reason,
-      });
-    }
-
-    const adminMessageRecord = {
+    const msg = {
       id: `msg_${crypto.randomUUID().slice(0, 10)}`,
       roomId,
-      senderId: socket.user.id,
-      senderAlias: socket.user.alias || socket.user.name,
-      senderColor: socket.user.avatarColor || '#6366f1',
+      senderSocketId: socket.id,
+      senderUserId: socket.user.id,
       text: moderation.sanitizedText,
       media: sanitizedMedia,
-      redacted: moderation.categories.includes('pii_redacted'),
       timestamp: new Date().toISOString(),
     };
 
-    const publicMessagePayload = {
-      ...adminMessageRecord,
-      senderAlias: 'Stranger',
-    };
-
-    for (const member of room.members) {
-      telemetry.recordMessage(member.userId, {
-        ...adminMessageRecord,
-        text:
-          adminMessageRecord.text ||
-          (sanitizedMedia ? `[${sanitizedMedia.type}: ${sanitizedMedia.label}]` : ''),
-        roomType: room.type,
-        flagged: moderation.categories.length > 0,
-      });
+    room.messages.push(msg);
+    if (room.messages.length > 100) {
+      room.messages.shift();
     }
 
-    io.to(roomId).emit('chat:message', publicMessagePayload);
-
-    for (const member of room.members) {
-      const watchRoom = `watch:${member.socketId}`;
-      if (io.sockets.adapter.rooms.get(watchRoom)?.size > 0) {
-        io.to(watchRoom).emit('admin:silent-watch:state', {
-          targetSocketId: member.socketId,
-          newMessage: adminMessageRecord,
-        });
-      }
-    }
-
-    if (room.isBot && room.botPersona) {
-      const persona = room.botPersona;
-      if (!room.recentHistory) room.recentHistory = [];
-      room.recentHistory.push(adminMessageRecord);
-      if (room.recentHistory.length > 10) room.recentHistory.shift();
-
-      const delayMs =
-        BOT_REPLY_MIN_MS +
-        Math.floor(Math.random() * Math.max(100, BOT_REPLY_MAX_MS - BOT_REPLY_MIN_MS));
-
-      setTimeout(() => {
-        if (!state.rooms.has(roomId)) return;
-        io.to(roomId).emit('chat:typing', {
-          roomId,
-          userId: persona.userId,
-          alias: persona.alias,
-          isTyping: true,
-        });
-      }, Math.min(350, delayMs));
-
-      setTimeout(async () => {
-        if (!state.rooms.has(roomId)) return;
-        const replyText = await generateBotReply(
-          persona,
-          moderation.sanitizedText,
-          room.recentHistory
-        );
-        if (!state.rooms.has(roomId)) return;
-
-        io.to(roomId).emit('chat:typing', {
-          roomId,
-          userId: persona.userId,
-          alias: persona.alias,
-          isTyping: false,
-        });
-
-        const botPayload = {
-          id: `msg_${crypto.randomUUID().slice(0, 10)}`,
-          roomId,
-          senderId: persona.userId,
-          senderAlias: persona.alias,
-          senderColor: persona.avatarColor,
-          text: replyText,
-          isBot: true,
-          timestamp: new Date().toISOString(),
-        };
-        room.recentHistory.push(botPayload);
-        if (room.recentHistory.length > 10) room.recentHistory.shift();
-        telemetry.recordMessage(socket.user.id, { ...botPayload, roomType: room.type });
-        io.to(roomId).emit('chat:message', botPayload);
-        for (const member of room.members) {
-          const watchRoom = `watch:${member.socketId}`;
-          if (io.sockets.adapter.rooms.get(watchRoom)?.size > 0) {
-            io.to(watchRoom).emit('admin:silent-watch:state', {
-              targetSocketId: member.socketId,
-              newMessage: botPayload,
-            });
-          }
-        }
-      }, delayMs);
-    } else if (room.isSolo) {
-      setTimeout(() => {
-        if (!state.rooms.has(roomId)) return;
-        io.to(roomId).emit('chat:message', {
-          id: `msg_${crypto.randomUUID().slice(0, 10)}`,
-          roomId,
-          senderId: 'guide_companion',
-          senderAlias: room.type === 'underage_support' ? 'Youth Safety Guide' : 'Icebreaker Companion',
-          senderColor: '#10b981',
-          text: generateGuideReply(room.type, moderation.sanitizedText),
-          isGuide: true,
-          timestamp: new Date().toISOString(),
-        });
-      }, 450);
-    }
+    io.to(roomId).emit('chat:message', msg);
   });
 
   socket.on('chat:typing', ({ roomId, isTyping } = {}) => {
-    const activeRoomId = state.socketToRoom.get(socket.id);
-    if (!roomId || activeRoomId !== roomId) return;
+    const room = findRoomBySocket(state, socket.id);
+    if (!room || !roomId || room.roomId !== roomId) return;
     socket.to(roomId).emit('chat:typing', {
       roomId,
-      userId: socket.user.id,
-      alias: 'Stranger',
+      senderSocketId: socket.id,
       isTyping: Boolean(isTyping),
-    });
-  });
-
-  socket.on('icebreaker:next-prompt', ({ roomId } = {}) => {
-    const activeRoomId = state.socketToRoom.get(socket.id);
-    if (!roomId || activeRoomId !== roomId) return;
-    const room = state.rooms.get(roomId);
-    if (!room || !['icebreaker', 'open'].includes(room.type)) return;
-
-    room.promptIndex = (room.promptIndex + 1) % ICEBREAKER_PROMPTS.length;
-    io.to(roomId).emit('icebreaker:prompt-updated', {
-      roomId,
-      prompt: ICEBREAKER_PROMPTS[room.promptIndex],
-      promptIndex: room.promptIndex,
-      requestedBy: 'Stranger',
-    });
-  });
-
-  socket.on('icebreaker:consent-upgrade', ({ roomId } = {}) => {
-    const activeRoomId = state.socketToRoom.get(socket.id);
-    if (!roomId || activeRoomId !== roomId) return;
-    const room = state.rooms.get(roomId);
-    if (!room || room.type !== 'icebreaker' || room.isSolo) return;
-    if (room.members.some((m) => m.isUnderage)) return;
-
-    room.upgradeConsent.add(socket.user.id);
-    io.to(roomId).emit('icebreaker:upgrade-status', {
-      roomId,
-      consentedUserIds: Array.from(room.upgradeConsent),
-    });
-
-    if (room.upgradeConsent.size >= 2) {
-      room.type = 'open';
-      for (const member of room.members) {
-        telemetry.updateUserStatus(member.userId, { status: 'tier2_open' });
-        telemetry.recordEvent(member.userId, {
-          type: 'tier_escalated',
-          summary: `Graduated from Tier 1 Icebreaker to Tier 2 Open Chat (${roomId})`,
-          meta: { roomId },
-        });
-      }
-      state.notifyAdmins?.();
-      io.to(roomId).emit('icebreaker:upgraded', {
-        roomId,
-        roomType: 'open',
-      });
-    }
-  });
-
-  function createGameState(room, type, initiatorUserId, prevScores = {}) {
-    const scores = { ...prevScores };
-    for (const member of room.members) {
-      if (typeof scores[member.userId] !== 'number') scores[member.userId] = 0;
-    }
-    if (room.isBot && room.botPersona && typeof scores[room.botPersona.userId] !== 'number') {
-      scores[room.botPersona.userId] = 0;
-    } else if (room.isSolo && typeof scores.guide_companion !== 'number') {
-      scores.guide_companion = 0;
-    }
-
-    if (type === 'two_truths') {
-      return {
-        type: 'two_truths',
-        round: 1,
-        authorId: null,
-        authorAlias: null,
-        statements: [],
-        lieIndex: null,
-        guessIndex: null,
-        guessedBy: null,
-        revealed: false,
-        correct: null,
-        scores,
-      };
-    }
-
-    if (type === 'would_you_rather') {
-      return {
-        type: 'would_you_rather',
-        round: 1,
-        promptIndex: 0,
-        prompt: WOULD_YOU_RATHER_PROMPTS[0],
-        votes: {},
-        revealed: false,
-        scores,
-      };
-    }
-
-    if (type === 'emoji_clue') {
-      const card = EMOJI_CLUE_DECK[0];
-      const guesser = room.members.find((m) => m.userId !== initiatorUserId);
-      const botOrGuideId = room.isBot && room.botPersona ? room.botPersona.userId : 'guide_companion';
-      const botOrGuideAlias =
-        room.isBot && room.botPersona ? room.botPersona.alias : 'Icebreaker Companion';
-      return {
-        type: 'emoji_clue',
-        round: 1,
-        deckIndex: 0,
-        clueGiverId: initiatorUserId,
-        clueGiverAlias: 'Stranger',
-        guesserId: guesser ? guesser.userId : botOrGuideId,
-        guesserAlias: guesser ? 'Stranger' : botOrGuideAlias,
-        secretWord: card.word,
-        options: card.options,
-        emojis: '',
-        guess: null,
-        revealed: false,
-        correct: null,
-        turnDeadline: Date.now() + 30000,
-        scores,
-      };
-    }
-
-    return null;
-  }
-
-  function handleGameStart({ roomId, gameType, activityType } = {}) {
-    const activeRoomId = state.socketToRoom.get(socket.id);
-    if (!roomId || activeRoomId !== roomId) return;
-    const room = state.rooms.get(roomId);
-    if (!room || !['icebreaker', 'open'].includes(room.type)) return;
-
-    const requested = gameType || activityType || null;
-    if (!requested) {
-      room.game = null;
-      broadcastGameState(io, roomId, room);
-      return;
-    }
-
-    const nextGame = createGameState(room, requested, socket.user.id);
-    if (!nextGame) return;
-    room.game = nextGame;
-    broadcastGameState(io, roomId, room);
-  }
-
-  function handleGameSubmit({ roomId, payload = {} } = {}) {
-    const activeRoomId = state.socketToRoom.get(socket.id);
-    if (!roomId || activeRoomId !== roomId) return;
-    const room = state.rooms.get(roomId);
-    if (!room || !['icebreaker', 'open'].includes(room.type) || !room.game) return;
-    const game = room.game;
-
-    if (game.type === 'two_truths') {
-      const rawStatements = Array.isArray(payload.statements)
-        ? payload.statements
-        : [payload.truth1, payload.truth2, payload.lie].filter(Boolean);
-      const rawLieIdx = Array.isArray(payload.statements) ? Number(payload.lieIndex) : 2;
-      if (rawStatements.length !== 3 || ![0, 1, 2].includes(rawLieIdx)) return;
-
-      const clean = [];
-      for (const stmt of rawStatements) {
-        const mod = moderateMessage(stmt, {
-          roomType: 'icebreaker',
-          isUnderage: Boolean(socket.user.isUnderage),
-        });
-        if (!mod.allowed) {
-          socket.emit('chat:moderation-alert', {
-            roomId,
-            action: mod.action,
-            severity: mod.severity,
-            categories: mod.categories,
-            reason: mod.reason,
-          });
-          return;
-        }
-        clean.push(mod.sanitizedText);
-      }
-
-      const shuffled = shuffleWithLieIndex(clean, rawLieIdx);
-      game.authorId = socket.user.id;
-      game.authorAlias = 'Stranger';
-      game.statements = shuffled.statements;
-      game.lieIndex = shuffled.lieIndex;
-      game.guessIndex = null;
-      game.guessedBy = null;
-      game.guessedById = null;
-      game.revealed = false;
-      game.correct = null;
-
-      broadcastGameState(io, roomId, room);
-
-      if (room.isSolo || room.isBot) {
-        setTimeout(() => {
-          if (!state.rooms.has(roomId) || room.game !== game || game.revealed) return;
-          const guessIdx = Math.floor(Math.random() * 3);
-          const aiId = room.isBot && room.botPersona ? room.botPersona.userId : 'guide_companion';
-          const aiAlias =
-            room.isBot && room.botPersona ? room.botPersona.alias : 'Icebreaker Companion';
-          game.guessIndex = guessIdx;
-          game.guessedById = aiId;
-          game.guessedBy = aiAlias;
-          game.revealed = true;
-          game.correct = guessIdx === game.lieIndex;
-          if (game.correct) {
-            game.scores[aiId] = (game.scores[aiId] || 0) + 1;
-          } else {
-            game.scores[game.authorId] = (game.scores[game.authorId] || 0) + 1;
-          }
-          broadcastGameState(io, roomId, room);
-        }, 900);
-      }
-      return;
-    }
-
-    if (game.type === 'emoji_clue') {
-      if (game.clueGiverId !== socket.user.id && !room.isSolo && !room.isBot) return;
-      const cleanEmojis = String(payload.emojis || '').trim().slice(0, 24);
-      if (!cleanEmojis) return;
-      const mod = moderateMessage(cleanEmojis, {
-        roomType: 'icebreaker',
-        isUnderage: Boolean(socket.user.isUnderage),
-      });
-      if (!mod.allowed) {
-        socket.emit('chat:moderation-alert', {
-          roomId,
-          action: mod.action,
-          severity: mod.severity,
-          categories: mod.categories,
-          reason: mod.reason,
-        });
-        return;
-      }
-
-      game.emojis = mod.sanitizedText;
-      game.turnDeadline = Date.now() + 30000;
-      broadcastGameState(io, roomId, room);
-
-      if (
-        (room.isSolo && game.guesserId === 'guide_companion') ||
-        (room.isBot && room.botPersona && game.guesserId === room.botPersona.userId)
-      ) {
-        const aiId = room.isBot && room.botPersona ? room.botPersona.userId : 'guide_companion';
-        setTimeout(() => {
-          if (!state.rooms.has(roomId) || room.game !== game || game.revealed) return;
-          game.guess = game.secretWord;
-          game.revealed = true;
-          game.correct = true;
-          game.scores[game.clueGiverId] = (game.scores[game.clueGiverId] || 0) + 1;
-          game.scores[aiId] = (game.scores[aiId] || 0) + 1;
-          broadcastGameState(io, roomId, room);
-        }, 1200);
-      }
-    }
-  }
-
-  function handleGameVote({ roomId, payload = {} } = {}) {
-    const activeRoomId = state.socketToRoom.get(socket.id);
-    if (!roomId || activeRoomId !== roomId) return;
-    const room = state.rooms.get(roomId);
-    if (!room || !['icebreaker', 'open'].includes(room.type) || !room.game) return;
-    const game = room.game;
-
-    if (game.type === 'two_truths') {
-      if (game.revealed || game.statements.length !== 3) return;
-      if (game.authorId === socket.user.id && !room.isSolo) return;
-      const guessIdx = Number(payload.guessIndex);
-      if (![0, 1, 2].includes(guessIdx)) return;
-
-      game.guessIndex = guessIdx;
-      game.guessedById = socket.user.id;
-      game.guessedBy = 'Stranger';
-      game.revealed = true;
-      game.correct = guessIdx === game.lieIndex;
-      if (game.correct) {
-        game.scores[socket.user.id] = (game.scores[socket.user.id] || 0) + 1;
-      } else if (game.authorId) {
-        game.scores[game.authorId] = (game.scores[game.authorId] || 0) + 1;
-      }
-      broadcastGameState(io, roomId, room);
-      return;
-    }
-
-    if (game.type === 'would_you_rather') {
-      if (game.revealed || !['A', 'B'].includes(payload.choice)) return;
-      game.votes[socket.user.id] = {
-        choice: payload.choice,
-        alias: 'Stranger',
-      };
-      if (room.isSolo || room.isBot) {
-        const aiId = room.isBot && room.botPersona ? room.botPersona.userId : 'guide_companion';
-        const aiAlias =
-          room.isBot && room.botPersona ? room.botPersona.alias : 'Icebreaker Companion';
-        const botChoice = Math.random() < 0.5 ? 'A' : 'B';
-        game.votes[aiId] = {
-          choice: botChoice,
-          alias: aiAlias,
-        };
-      }
-      if (Object.keys(game.votes).length >= 2) {
-        game.revealed = true;
-        const vals = Object.values(game.votes).map((v) => v.choice);
-        if (vals[0] === vals[1]) {
-          for (const uid of Object.keys(game.votes)) {
-            game.scores[uid] = (game.scores[uid] || 0) + 1;
-          }
-        }
-      }
-      broadcastGameState(io, roomId, room);
-      return;
-    }
-
-    if (game.type === 'emoji_clue') {
-      if (game.revealed || !game.emojis) return;
-      if (game.guesserId !== socket.user.id && !room.isSolo && !room.isBot) return;
-      const guessText = String(payload.guess || '').trim();
-      if (!guessText) return;
-
-      game.guess = guessText;
-      game.revealed = true;
-      game.correct = guessText.toLowerCase() === game.secretWord.toLowerCase();
-      if (game.correct) {
-        game.scores[socket.user.id] = (game.scores[socket.user.id] || 0) + 1;
-        if (game.clueGiverId) {
-          game.scores[game.clueGiverId] = (game.scores[game.clueGiverId] || 0) + 1;
-        }
-      }
-      broadcastGameState(io, roomId, room);
-    }
-  }
-
-  function handleGameNextRound({ roomId } = {}) {
-    const activeRoomId = state.socketToRoom.get(socket.id);
-    if (!roomId || activeRoomId !== roomId) return;
-    const room = state.rooms.get(roomId);
-    if (!room || !['icebreaker', 'open'].includes(room.type) || !room.game) return;
-    const game = room.game;
-
-    if (game.type === 'two_truths') {
-      game.round += 1;
-      game.authorId = null;
-      game.authorAlias = null;
-      game.statements = [];
-      game.lieIndex = null;
-      game.guessIndex = null;
-      game.guessedBy = null;
-      game.guessedById = null;
-      game.revealed = false;
-      game.correct = null;
-      broadcastGameState(io, roomId, room);
-      return;
-    }
-
-    if (game.type === 'would_you_rather') {
-      game.round += 1;
-      game.promptIndex = (game.promptIndex + 1) % WOULD_YOU_RATHER_PROMPTS.length;
-      game.prompt = WOULD_YOU_RATHER_PROMPTS[game.promptIndex];
-      game.votes = {};
-      game.revealed = false;
-      broadcastGameState(io, roomId, room);
-      return;
-    }
-
-    if (game.type === 'emoji_clue') {
-      game.round += 1;
-      game.deckIndex = (game.deckIndex + 1) % EMOJI_CLUE_DECK.length;
-      const card = EMOJI_CLUE_DECK[game.deckIndex];
-      const nextClueGiverId = game.guesserId;
-      const nextGuesserId = game.clueGiverId;
-
-      const clueMember = room.members.find((m) => m.userId === nextClueGiverId);
-      const guessMember = room.members.find((m) => m.userId === nextGuesserId);
-      const aiId = room.isBot && room.botPersona ? room.botPersona.userId : 'guide_companion';
-      const aiAlias =
-        room.isBot && room.botPersona ? room.botPersona.alias : 'Icebreaker Companion';
-
-      game.clueGiverId = nextClueGiverId;
-      game.clueGiverAlias = clueMember ? 'Stranger' : aiAlias;
-      game.guesserId = nextGuesserId;
-      game.guesserAlias = guessMember ? 'Stranger' : aiAlias;
-      game.secretWord = card.word;
-      game.options = card.options;
-      game.emojis =
-        (room.isSolo || room.isBot) && nextClueGiverId === aiId ? card.sampleEmojis : '';
-      game.guess = null;
-      game.revealed = false;
-      game.correct = null;
-      game.turnDeadline = Date.now() + 30000;
-      broadcastGameState(io, roomId, room);
-    }
-  }
-
-  socket.on('game:start', handleGameStart);
-  socket.on('game:submit', handleGameSubmit);
-  socket.on('game:vote', handleGameVote);
-  socket.on('game:next_round', handleGameNextRound);
-  socket.on('game:end', ({ roomId } = {}) => handleGameStart({ roomId, gameType: null }));
-
-  // Backward-compatible aliases
-  socket.on('icebreaker:activity-start', handleGameStart);
-  socket.on('icebreaker:activity-action', ({ roomId, payload = {} } = {}) => {
-    if (['submit_statements', 'submit_emojis'].includes(payload.action)) {
-      return handleGameSubmit({ roomId, payload });
-    }
-    if (['guess', 'vote'].includes(payload.action)) {
-      return handleGameVote({ roomId, payload });
-    }
-    if (['next_round', 'next_prompt'].includes(payload.action)) {
-      return handleGameNextRound({ roomId });
-    }
-  });
-
-  socket.on('room:like', async ({ roomId } = {}) => {
-    const activeRoomId = state.socketToRoom.get(socket.id);
-    if (!roomId || activeRoomId !== roomId) return;
-    const room = state.rooms.get(roomId);
-    if (!room) return;
-
-    if (!room.likesBy) room.likesBy = new Set();
-    if (room.likesBy.has(socket.user.id)) return;
-
-    const rate = rateLimiter.check('room_like', socket.user.id, 15, 60000);
-    if (!rate.allowed) return;
-
-    room.likesBy.add(socket.user.id);
-
-    if (room.isBot && room.botPersona) {
-      io.to(roomId).emit('room:liked', {
-        roomId,
-        fromUserId: socket.user.id,
-        fromAlias: 'Stranger',
-        targetUserId: room.botPersona.userId,
-        targetKarma: 100,
-      });
-      return;
-    }
-
-    if (room.isSolo) return;
-
-    const peer = room.members.find((m) => m.userId !== socket.user.id);
-    if (!peer) return;
-
-    const targetDb = await storage.getUser(peer.userId);
-    const nextKarma = (targetDb?.karma ?? peer.karma ?? 0) + 1;
-    if (targetDb) {
-      await storage.upsertUser({ id: peer.userId, karma: nextKarma });
-    }
-    peer.karma = nextKarma;
-    telemetry.updateUserStatus(peer.userId, { karma: nextKarma });
-    telemetry.recordEvent(peer.userId, {
-      type: 'good_vibes',
-      summary: `Received Good Vibes ♥ from ${socket.user.alias || socket.user.name}`,
-      meta: { roomId, karma: nextKarma },
-    });
-
-    io.to(roomId).emit('room:liked', {
-      roomId,
-      fromUserId: socket.user.id,
-      fromAlias: 'Stranger',
-      targetUserId: peer.userId,
-      targetKarma: nextKarma,
-    });
-  });
-
-  socket.on('room:favorite', async ({ roomId } = {}) => {
-    const activeRoomId = state.socketToRoom.get(socket.id);
-    if (!roomId || activeRoomId !== roomId) return;
-    const room = state.rooms.get(roomId);
-    if (!room || room.isSolo || room.isBot || socket.user.isUnderage) return;
-
-    const peer = room.members.find((m) => m.userId !== socket.user.id);
-    if (!peer) return;
-
-    const me = (await storage.getUser(socket.user.id)) || socket.user;
-    const favs = new Set(me.favoriteUserIds || []);
-    let favorited = false;
-    if (favs.has(peer.userId)) {
-      favs.delete(peer.userId);
-      favorited = false;
-    } else {
-      favs.add(peer.userId);
-      favorited = true;
-    }
-    const nextFavs = Array.from(favs).slice(-50);
-    await storage.upsertUser({ id: socket.user.id, favoriteUserIds: nextFavs });
-    socket.user.favoriteUserIds = nextFavs;
-
-    socket.emit('room:favorited', {
-      roomId,
-      targetUserId: peer.userId,
-      favorited,
-      favoriteUserIds: nextFavs,
     });
   });
 
   socket.on('chat:leave-room', () => {
     leaveCurrentRoom(io, state, socket, 'left_room');
     broadcastPresence(io, state);
+    state.notifyAdmins?.();
+  });
+
+  socket.on('room:view-mode', ({ roomId, viewMode } = {}) => {
+    const room = findRoomBySocket(state, socket.id);
+    if (!room || !roomId || room.roomId !== roomId) return;
+    if (room.mode !== 'normal') return;
+    if (viewMode !== 'cam' && viewMode !== 'game') return;
+
+    room.viewMode = viewMode;
+    io.to(roomId).emit('room:view-mode:updated', {
+      roomId,
+      viewMode,
+      bySocketId: socket.id,
+      activeGame: Boolean(room.activeGame),
+    });
+    state.notifyAdmins?.();
+  });
+
+  socket.on('room:travel:request', ({ roomId } = {}) => {
+    const room = findRoomBySocket(state, socket.id);
+    if (!room || !roomId || room.roomId !== roomId) return;
+    if (room.mode !== 'normal' || room.users.length !== 2) return;
+
+    if (room.travelRequestFrom) {
+      io.to(roomId).emit('room:travel:requested', {
+        roomId,
+        fromSocketId: room.travelRequestFrom,
+      });
+      return;
+    }
+
+    if (room.travelTimer) {
+      clearTimeout(room.travelTimer);
+    }
+
+    room.travelRequestFrom = socket.id;
+    room.travelTimer = setTimeout(() => {
+      const currentRoom = state.activeRooms.get(roomId);
+      if (!currentRoom || !currentRoom.travelRequestFrom) return;
+      currentRoom.travelRequestFrom = null;
+      currentRoom.travelTimer = null;
+      io.to(roomId).emit('room:travel:expired', { roomId });
+    }, TRAVEL_TIMEOUT_MS);
+
+    io.to(roomId).emit('room:travel:requested', {
+      roomId,
+      fromSocketId: socket.id,
+    });
+  });
+
+  socket.on('room:travel:respond', async ({ roomId, decision } = {}) => {
+    const room = findRoomBySocket(state, socket.id);
+    if (!room || !roomId || room.roomId !== roomId) return;
+    if (room.mode !== 'normal' || !room.travelRequestFrom) return;
+
+    if (decision === 'cancel') {
+      if (room.travelRequestFrom !== socket.id) return;
+      if (room.travelTimer) clearTimeout(room.travelTimer);
+      room.travelTimer = null;
+      room.travelRequestFrom = null;
+      io.to(roomId).emit('room:travel:cancelled', { roomId });
+      return;
+    }
+
+    if (room.travelRequestFrom === socket.id) return;
+
+    if (room.travelTimer) {
+      clearTimeout(room.travelTimer);
+      room.travelTimer = null;
+    }
+
+    if (decision !== 'accept') {
+      room.travelRequestFrom = null;
+      io.to(roomId).emit('room:travel:declined', { roomId, bySocketId: socket.id });
+      return;
+    }
+
+    // Verify both participants have age_verified === true
+    let allVerified = true;
+    for (const sid of room.users) {
+      const entry = state.connectedUsers.get(sid);
+      const fresh = entry ? (await storage.getUser(entry.userId)) : null;
+      const verified = Boolean(fresh?.age_verified ?? entry?.age_verified);
+      if (entry) entry.age_verified = verified;
+      if (!verified) allVerified = false;
+    }
+
+    room.travelRequestFrom = null;
+
+    if (!allVerified) {
+      io.to(roomId).emit('room:travel:error', {
+        roomId,
+        code: 'AGE_VERIFICATION_REQUIRED',
+        message: 'Both participants must confirm 18+ age verification to travel to Fling.',
+      });
+      return;
+    }
+
+    clearGameTimer(room);
+    room.mode = 'fling';
+    room.activeGame = null;
+    room.viewMode = 'cam';
+
+    for (const sid of room.users) {
+      const entry = state.connectedUsers.get(sid);
+      if (entry) entry.mode = 'fling';
+    }
+
+    io.to(roomId).emit('room:travel:accepted', {
+      roomId,
+      mode: 'fling',
+      viewMode: 'cam',
+    });
+    broadcastGameState(io, room);
+    state.notifyAdmins?.();
+  });
+
+  // Synced Flashcard Games Arena (Normal Chat only)
+  socket.on('game:start', ({ roomId, gameId } = {}) => {
+    const room = findRoomBySocket(state, socket.id);
+    if (!room || !roomId || room.roomId !== roomId) return;
+    if (room.mode !== 'normal' || room.users.length !== 2) return;
+    if (!VALID_GAME_IDS.has(gameId)) return;
+
+    clearGameTimer(room);
+    room.activeGame = createInitialGameState(room, gameId, socket.id);
+    room.viewMode = 'game';
+
+    io.to(roomId).emit('room:view-mode:updated', {
+      roomId,
+      viewMode: 'game',
+      bySocketId: socket.id,
+      activeGame: true,
+    });
+
+    if (gameId === 'hot_seat') {
+      scheduleHotSeatTimer(io, state, roomId, room.activeGame.round, room.activeGame.questionIndex);
+    }
+
+    broadcastGameState(io, room);
+    state.notifyAdmins?.();
+  });
+
+  socket.on('game:action', ({ roomId, action, payload = {} } = {}) => {
+    const room = findRoomBySocket(state, socket.id);
+    if (!room || !roomId || room.roomId !== roomId) return;
+    if (room.mode !== 'normal' || !room.activeGame) return;
+
+    const game = room.activeGame;
+    const partnerSid = getPartnerSocketId(room, socket.id);
+
+    // 1) TRUTH OR DARE
+    if (game.type === 'truth_or_dare') {
+      if (action === 'choose' && game.phase === 'choose') {
+        const choice = payload.choice === 'truth' ? 'truth' : payload.choice === 'dare' ? 'dare' : null;
+        if (!choice) return;
+        game.choices[socket.id] = choice;
+
+        if (room.users.every((sid) => Boolean(game.choices[sid]))) {
+          const [cA, cB] = room.users.map((sid) => game.choices[sid]);
+          const selectedMode = cA === cB ? cA : game.choices[game.chooserSocketId];
+          game.selectedMode = selectedMode;
+          if (selectedMode === 'truth') {
+            game.phase = 'truth_card';
+            game.cardText = pickRandom(TRUTH_OR_DARE_DECK.truth);
+            game.deadline = Date.now() + TRUTH_CARD_TIMEOUT_MS;
+          } else {
+            game.phase = 'write_dare';
+            game.deadline = null;
+          }
+        }
+        broadcastGameState(io, room);
+        return;
+      }
+
+      if (action === 'submit_dare' && game.phase === 'write_dare') {
+        if (socket.id !== game.writerSocketId) return;
+        const cleanText = String(payload.text || '').trim().slice(0, 240);
+        if (!cleanText) return;
+        game.customDareText = cleanText;
+        game.phase = 'custom_dare';
+        game.deadline = Date.now() + TRUTH_CARD_TIMEOUT_MS;
+        broadcastGameState(io, room);
+        return;
+      }
+
+      if ((action === 'skip' || action === 'timeout') && game.phase === 'truth_card') {
+        game.phase = 'fallback_dare';
+        game.cardText = pickRandom(TRUTH_OR_DARE_DECK.lightDare, game.cardText);
+        game.deadline = Date.now() + TRUTH_CARD_TIMEOUT_MS;
+        broadcastGameState(io, room);
+        return;
+      }
+
+      if (action === 'complete' && ['truth_card', 'fallback_dare', 'custom_dare'].includes(game.phase)) {
+        game.phase = 'resolved';
+        game.deadline = null;
+        broadcastGameState(io, room);
+        return;
+      }
+
+      if (action === 'next_round') {
+        const nextChooser = game.writerSocketId;
+        const nextWriter = game.chooserSocketId;
+        game.round += 1;
+        game.phase = 'choose';
+        game.chooserSocketId = nextChooser;
+        game.writerSocketId = nextWriter;
+        game.choices = {};
+        game.selectedMode = null;
+        game.cardText = null;
+        game.customDareText = null;
+        game.deadline = null;
+        broadcastGameState(io, room);
+        return;
+      }
+      return;
+    }
+
+    // 2) WOULD YOU RATHER
+    if (game.type === 'would_you_rather') {
+      if (action === 'pick' && game.phase === 'pick') {
+        if (!['A', 'B', 'skip'].includes(payload.choice)) return;
+        game.picks[socket.id] = payload.choice;
+
+        if (room.users.every((sid) => Boolean(game.picks[sid]))) {
+          const [u0, u1] = room.users;
+          const p0 = game.picks[u0];
+          const p1 = game.picks[u1];
+          const someoneSkipped = p0 === 'skip' || p1 === 'skip';
+          const matched = !someoneSkipped && p0 === p1;
+          const clash = !matched;
+
+          game.totalRevealed += 1;
+          if (matched) game.matchedRounds += 1;
+          game.matched = matched;
+          game.clash = clash;
+          game.chemistryPct = Math.round((game.matchedRounds / game.totalRevealed) * 100);
+          game.phase = 'reveal';
+          game.followUpUnlocked = clash;
+
+          if (clash) {
+            if (p0 === 'skip' && p1 !== 'skip') {
+              game.followUpOwnerSocketId = u1;
+            } else if (p1 === 'skip' && p0 !== 'skip') {
+              game.followUpOwnerSocketId = u0;
+            } else {
+              game.followUpOwnerSocketId = getPartnerSocketId(room, game.leadSocketId);
+            }
+          } else {
+            game.followUpOwnerSocketId = null;
+          }
+        }
+        broadcastGameState(io, room);
+        return;
+      }
+
+      if (action === 'submit_followup' && game.followUpUnlocked && ['reveal', 'followup'].includes(game.phase)) {
+        if (socket.id !== game.followUpOwnerSocketId) return;
+        const cleanText = String(payload.text || '').trim().slice(0, 180);
+        if (!cleanText) return;
+        game.followUpQuestion = cleanText;
+        game.phase = 'followup';
+        broadcastGameState(io, room);
+        return;
+      }
+
+      if (action === 'submit_followup_answer' && game.phase === 'followup') {
+        if (socket.id === game.followUpOwnerSocketId) return;
+        const cleanText = String(payload.text || '').trim().slice(0, 240);
+        if (!cleanText) return;
+        game.followUpAnswer = cleanText;
+        game.phase = 'followup_answered';
+        broadcastGameState(io, room);
+        return;
+      }
+
+      if (action === 'next_round') {
+        game.round += 1;
+        game.leadSocketId = getPartnerSocketId(room, game.leadSocketId);
+        game.promptIndex = (game.promptIndex + 1) % WOULD_YOU_RATHER_DECK.length;
+        game.prompt = WOULD_YOU_RATHER_DECK[game.promptIndex];
+        game.picks = {};
+        game.matched = null;
+        game.clash = false;
+        game.followUpUnlocked = false;
+        game.followUpOwnerSocketId = null;
+        game.followUpQuestion = null;
+        game.followUpAnswer = null;
+        game.phase = 'pick';
+        broadcastGameState(io, room);
+        return;
+      }
+      return;
+    }
+
+    // 3) NEVER HAVE I EVER
+    if (game.type === 'never_have_i_ever') {
+      if (action === 'vote' && game.phase === 'statement') {
+        if (game.votes[socket.id] || !['have', 'never'].includes(payload.choice)) return;
+        game.votes[socket.id] = payload.choice;
+
+        if (payload.choice === 'have') {
+          const nextHearts = Math.max(0, (game.hearts[socket.id] ?? 3) - 1);
+          game.hearts[socket.id] = nextHearts;
+          game.confessionPromptFor[socket.id] = true;
+          if (nextHearts === 0 && !game.miniDareForSocketId) {
+            game.miniDareForSocketId = socket.id;
+            game.miniDareWriterSocketId = partnerSid;
+          }
+        }
+
+        if (room.users.every((sid) => Boolean(game.votes[sid]))) {
+          game.revealed = true;
+          if (game.miniDareForSocketId) {
+            game.phase = 'mini_dare_write';
+          }
+        }
+        broadcastGameState(io, room);
+        return;
+      }
+
+      if (action === 'submit_confession') {
+        const cleanText = String(payload.text || '').trim().slice(0, 200);
+        if (!cleanText) return;
+        game.confessions[socket.id] = cleanText;
+        game.confessionPromptFor[socket.id] = false;
+        broadcastGameState(io, room);
+        return;
+      }
+
+      if (action === 'submit_mini_dare' && game.miniDareForSocketId) {
+        if (socket.id !== game.miniDareWriterSocketId) return;
+        const cleanText = String(payload.text || '').trim().slice(0, 240);
+        if (!cleanText) return;
+        game.miniDareText = cleanText;
+        game.phase = 'mini_dare_active';
+        broadcastGameState(io, room);
+        return;
+      }
+
+      if (action === 'complete_mini_dare' || action === 'next_round') {
+        if (game.miniDareForSocketId) {
+          game.hearts[game.miniDareForSocketId] = 3;
+        }
+        for (const sid of room.users) {
+          if ((game.hearts[sid] ?? 3) <= 0) game.hearts[sid] = 3;
+        }
+        game.round += 1;
+        game.cardIndex = (game.cardIndex + 1) % NEVER_HAVE_I_EVER_DECK.length;
+        game.prompt = NEVER_HAVE_I_EVER_DECK[game.cardIndex];
+        game.phase = 'statement';
+        game.votes = {};
+        game.revealed = false;
+        game.confessionPromptFor = {};
+        game.confessions = {};
+        game.miniDareForSocketId = null;
+        game.miniDareWriterSocketId = null;
+        game.miniDareText = null;
+        broadcastGameState(io, room);
+        return;
+      }
+      return;
+    }
+
+    // 4) KISS, MARRY, SKIP
+    if (game.type === 'kiss_marry_skip') {
+      if (action === 'draw_archetypes' && game.phase === 'setup') {
+        const cards = drawUnique(KISS_MARRY_SKIP_ARCHETYPES, 3);
+        game.cardsForPlayer[partnerSid] = cards;
+        game.setupReady[socket.id] = true;
+        if (room.users.every((sid) => Boolean(game.setupReady[sid]))) {
+          game.phase = 'assign';
+        }
+        broadcastGameState(io, room);
+        return;
+      }
+
+      if (action === 'submit_custom' && game.phase === 'setup') {
+        const items = Array.isArray(payload.items)
+          ? payload.items.map((x) => String(x || '').trim().slice(0, 60)).filter(Boolean)
+          : [];
+        if (items.length !== 3) return;
+        game.cardsForPlayer[partnerSid] = items;
+        game.setupReady[socket.id] = true;
+        if (room.users.every((sid) => Boolean(game.setupReady[sid]))) {
+          game.phase = 'assign';
+        }
+        broadcastGameState(io, room);
+        return;
+      }
+
+      if (action === 'assign' && game.phase === 'assign') {
+        const assignments = Array.isArray(payload.assignments)
+          ? payload.assignments.map((a) => String(a || '').toLowerCase())
+          : [];
+        const validSet = new Set(['kiss', 'marry', 'skip']);
+        if (
+          assignments.length !== 3 ||
+          assignments.some((a) => !validSet.has(a)) ||
+          new Set(assignments).size !== 3
+        ) {
+          return;
+        }
+        game.assignments[socket.id] = assignments;
+        if (room.users.every((sid) => Array.isArray(game.assignments[sid]))) {
+          game.phase = 'reveal';
+        }
+        broadcastGameState(io, room);
+        return;
+      }
+
+      if (action === 'next_round') {
+        game.round += 1;
+        game.phase = 'setup';
+        game.setupReady = {};
+        game.cardsForPlayer = {};
+        game.assignments = {};
+        broadcastGameState(io, room);
+        return;
+      }
+      return;
+    }
+
+    // 5) HOT SEAT
+    if (game.type === 'hot_seat') {
+      if (action === 'answer' && game.phase === 'question') {
+        clearGameTimer(room);
+        const answerText = String(payload.text || '').trim().slice(0, 200) || 'Answered';
+        game.answers[game.questionIndex] = {
+          question: game.questions?.[game.questionIndex] || '',
+          answer: answerText,
+          status: 'answered',
+        };
+        if (game.questionIndex < 2) {
+          game.questionIndex += 1;
+          game.deadline = Date.now() + HOT_SEAT_QUESTION_MS;
+          scheduleHotSeatTimer(io, state, roomId, game.round, game.questionIndex);
+        } else {
+          game.phase = 'round_complete';
+          game.deadline = null;
+        }
+        broadcastGameState(io, room);
+        return;
+      }
+
+      if ((action === 'skip' || action === 'timeout') && game.phase === 'question') {
+        clearGameTimer(room);
+        game.answers[game.questionIndex] = {
+          question: game.questions?.[game.questionIndex] || '',
+          answer: null,
+          status: action === 'timeout' ? 'timeout' : 'skipped',
+        };
+        game.phase = 'penalty';
+        game.deadline = null;
+        game.penaltyCard = pickRandom(HOT_SEAT_PENALTIES);
+        broadcastGameState(io, room);
+        return;
+      }
+
+      if (action === 'complete_penalty' && game.phase === 'penalty') {
+        game.penaltyCard = null;
+        if (game.questionIndex < 2) {
+          game.questionIndex += 1;
+          game.phase = 'question';
+          game.deadline = Date.now() + HOT_SEAT_QUESTION_MS;
+          scheduleHotSeatTimer(io, state, roomId, game.round, game.questionIndex);
+        } else {
+          game.phase = 'round_complete';
+          game.deadline = null;
+        }
+        broadcastGameState(io, room);
+        return;
+      }
+
+      if (action === 'next_round') {
+        clearGameTimer(room);
+        game.round += 1;
+        game.hotSeatSocketId = getPartnerSocketId(room, game.hotSeatSocketId);
+        game.questions = drawUnique(HOT_SEAT_QUESTIONS, 3);
+        game.questionIndex = 0;
+        game.answers = [];
+        game.penaltyCard = null;
+        game.phase = 'question';
+        game.deadline = Date.now() + HOT_SEAT_QUESTION_MS;
+        scheduleHotSeatTimer(io, state, roomId, game.round, game.questionIndex);
+        broadcastGameState(io, room);
+      }
+    }
+  });
+
+  socket.on('game:end', ({ roomId } = {}) => {
+    const room = findRoomBySocket(state, socket.id);
+    if (!room || !roomId || room.roomId !== roomId) return;
+    clearGameTimer(room);
+    room.activeGame = null;
+    broadcastGameState(io, room);
+    state.notifyAdmins?.();
   });
 }
 
 module.exports = {
   registerChatHandlers,
+  broadcastGameState,
 };

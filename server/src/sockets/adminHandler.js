@@ -1,673 +1,199 @@
-const config = require('../config/env');
 const storage = require('../config/storage');
-const telemetry = require('../config/telemetry');
 const { isAdminUser } = require('../middleware/authMiddleware');
-const { sanitizeUser } = require('../controllers/authController');
 const {
-  leaveCurrentRoom,
   removeFromAllQueues,
+  leaveCurrentRoom,
+  pairSocketsIntoRoom,
+  purgeSocketState,
   broadcastPresence,
 } = require('./matchmakingHandler');
 
-function mapTierToStatus(tier) {
-  if (tier === 'icebreaker') return 'tier1_moderated';
-  if (tier === 'open') return 'tier2_open';
-  if (tier === 'underage_support') return 'underage_queue';
-  return 'lobby';
-}
+function buildAdminStatePayload(io, state) {
+  const now = Date.now();
+  const connectedUsers = Array.from(state.connectedUsers.values()).sort(
+    (a, b) => (b.joinedAt || 0) - (a.joinedAt || 0)
+  );
 
-async function buildAdminStatePayload(matchmakingState, io) {
-  const [reports, moderationLogs, supportTickets] = await Promise.all([
-    storage.listReports('all'),
-    storage.listModerationLogs(50),
-    storage.listSupportTickets(),
-  ]);
+  const mapQueueEntry = (sid) => {
+    const u = state.connectedUsers.get(sid);
+    if (!u) return null;
+    return {
+      socketId: u.socketId,
+      userId: u.userId,
+      email: u.email,
+      mode: u.mode,
+      joinedAt: u.joinedAt,
+      waitMs: Math.max(0, now - (u.joinedAt || now)),
+    };
+  };
 
-  const directory = telemetry.getDirectorySnapshot();
-  const onlineUsersRoster = telemetry.getOnlineRosterSnapshot();
+  const normalQueue = state.normalQueue.map(mapQueueEntry).filter(Boolean);
+  const flingQueue = state.flingQueue.map(mapQueueEntry).filter(Boolean);
+
+  const activeRooms = [];
+  for (const room of state.activeRooms.values()) {
+    if (room.users.length !== 2) continue;
+    const users = room.users.map((sid) => state.connectedUsers.get(sid)).filter(Boolean);
+    if (users.length !== 2) continue;
+    activeRooms.push({
+      roomId: room.roomId,
+      mode: room.mode,
+      viewMode: room.viewMode,
+      createdAt: room.createdAt,
+      adminObserverCount: room.adminObservers ? room.adminObservers.size : 0,
+      users,
+    });
+  }
+
+  const rescueCandidates = connectedUsers.filter(
+    (u) => !u.isAdmin && (u.status === 'queue' || u.status === 'idle')
+  );
+
   return {
-    timestamp: new Date().toISOString(),
-    metrics: {
-      onlineUsers: io ? io.sockets.sockets.size : directory.filter((u) => u.online).length,
-      activeRooms: matchmakingState ? matchmakingState.rooms.size : 0,
-      openReports: reports.filter((r) => r.status === 'open').length,
-      totalReports: reports.length,
-      flaggedEvents: moderationLogs.length,
-      queuedUnderage: matchmakingState
-        ? matchmakingState.queues.underage_support.length
-        : 0,
-    },
-    directory,
-    onlineUsersRoster,
-    reports: reports.slice(0, 50),
-    moderationLogs: moderationLogs.slice(0, 50),
-    supportTickets: supportTickets.slice(0, 25),
+    timestamp: new Date(now).toISOString(),
+    onlineCount: state.connectedUsers.size,
+    connectedUsers,
+    normalQueue,
+    flingQueue,
+    activeRooms,
+    rescueCandidates,
   };
 }
 
-async function emitAdminStateUpdate(io, matchmakingState) {
-  if (!io) return;
+function emitAdminStateUpdate(io, state) {
+  if (!io || !state) return;
   const adminRoom = io.sockets.adapter.rooms.get('admins');
   if (!adminRoom || adminRoom.size === 0) return;
-  try {
-    const payload = await buildAdminStatePayload(matchmakingState, io);
-    io.to('admins').emit('admin:state_update', payload);
-    io.to('admins').emit('admin:online-users', {
-      users: payload.onlineUsersRoster,
-      timestamp: payload.timestamp,
-    });
-  } catch (err) {
-    console.error('[admin telemetry] failed to broadcast state_update:', err.message);
-  }
+  const payload = buildAdminStatePayload(io, state);
+  io.to('admins').emit('admin:state_update', payload);
 }
 
-function isProtectedAdminTarget(targetDb, live) {
-  const email = String(targetDb?.email || live?.email || '').trim().toLowerCase();
-  if (email && (storage.isAdminEmailCached(email) || config.adminEmails.includes(email))) {
-    return true;
-  }
-  return isAdminUser(targetDb || live);
-}
-
-async function inspectUserSnapshot(userId, matchmakingState) {
-  const [dbUser, reports, allLogs] = await Promise.all([
-    storage.getUser(userId),
-    storage.listReports('all'),
-    storage.listModerationLogs(200),
-  ]);
-
-  const live = telemetry.getLiveUser(userId);
-  const onlineSession = telemetry.getOnlineSessionByUserId(userId) || null;
-  if (!dbUser && !live && !onlineSession) return null;
-
-  const activeRoomId = live?.roomId || onlineSession?.roomId || null;
-  const room = activeRoomId && matchmakingState ? matchmakingState.rooms.get(activeRoomId) : null;
-
-  let partnerInfo = null;
-  if (room) {
-    if (room.isBot && room.botPersona) {
-      partnerInfo = {
-        userId: room.botPersona.userId,
-        alias: room.botPersona.alias,
-        isBot: true,
-      };
-    } else if (room.isSolo) {
-      partnerInfo = {
-        userId: 'guide_companion',
-        alias: room.type === 'underage_support' ? 'Youth Safety Guide' : 'Icebreaker Companion',
-        isGuide: true,
-      };
-    } else {
-      const peer = room.members.find((m) => m.userId !== userId);
-      if (peer) {
-        partnerInfo = {
-          userId: peer.userId,
-          alias: peer.alias,
-          language: peer.language,
-          isUnderage: peer.isUnderage,
-        };
-      }
+function kickTargetSockets(io, state, { targetSocketId, targetUserId, reason = 'Disconnected by administrator.' }) {
+  const targets = [];
+  if (targetSocketId) {
+    const entry = state.connectedUsers.get(targetSocketId);
+    if (entry && entry.isAdmin) {
+      return { ok: false, error: 'Cannot kick administrator account.', status: 403 };
     }
-  } else if (live?.partnerId) {
-    partnerInfo = { userId: live.partnerId, alias: live.partnerAlias };
-  }
-
-  const userReports = reports.filter(
-    (r) => r.reportedUserId === userId || r.reporterId === userId
-  );
-  const aiLogs = allLogs.filter((l) => l.userId === userId);
-  const events = telemetry.getEvents(userId);
-  const recentMessages = telemetry.getRecentMessages(userId, activeRoomId);
-
-  const baseLiveState = live || {
-    userId,
-    name: onlineSession?.name || dbUser?.name,
-    alias: dbUser?.alias,
-    email: onlineSession?.email || dbUser?.email,
-    status: onlineSession?.status || 'lobby',
-    online: Boolean(onlineSession),
-    warningCount: dbUser?.warnings || 0,
-    isSuspended: dbUser?.status === 'banned',
-  };
-
-  return {
-    profile: dbUser ? sanitizeUser(dbUser) : baseLiveState,
-    liveState: {
-      ...baseLiveState,
-      online: Boolean(baseLiveState.online || onlineSession),
-      socketId: onlineSession?.socketId || null,
-      hasHardwareStream: Boolean(onlineSession?.hasHardwareStream),
-      isPublicCamOn: Boolean(onlineSession?.isPublicCamOn),
-      isPublicMicOn: Boolean(onlineSession?.isPublicMicOn),
-      permissionDenied: Boolean(onlineSession?.permissionDenied),
-    },
-    onlineSession,
-    roomInfo: room
-      ? {
-          roomId: room.id,
-          type: room.type,
-          isSolo: room.isSolo,
-          isBot: Boolean(room.isBot),
-          createdAt: room.createdAt,
+    const sock = io.sockets.sockets.get(targetSocketId);
+    if (sock) targets.push(sock);
+  } else if (targetUserId) {
+    for (const [sid, entry] of state.connectedUsers.entries()) {
+      if (entry.userId === targetUserId) {
+        if (entry.isAdmin) {
+          return { ok: false, error: 'Cannot kick administrator account.', status: 403 };
         }
-      : activeRoomId
-        ? { roomId: activeRoomId }
-        : null,
-    partnerInfo,
-    events,
-    recentMessages,
-    aiLogs,
-    reports: userReports,
+        const sock = io.sockets.sockets.get(sid);
+        if (sock) targets.push(sock);
+      }
+    }
+  }
+
+  if (targets.length === 0) {
+    return { ok: false, error: 'Target user is not online.', status: 404 };
+  }
+
+  for (const targetSocket of targets) {
+    targetSocket.emit('admin:kicked', { reason });
+    targetSocket.emit('admin:session_terminated', { reason });
+    purgeSocketState(io, state, targetSocket, 'Partner disconnected');
+    targetSocket.disconnect(true);
+  }
+
+  return { ok: true, disconnectedCount: targets.length };
+}
+
+async function banTargetUser(io, state, { targetSocketId, targetUserId, email, reason = 'Account banned by administrator.' }) {
+  let resolvedUserId = targetUserId || null;
+  let resolvedEmail = email ? String(email).trim().toLowerCase() : null;
+
+  if (targetSocketId) {
+    const entry = state.connectedUsers.get(targetSocketId);
+    if (entry) {
+      resolvedUserId = resolvedUserId || entry.userId;
+      resolvedEmail = resolvedEmail || entry.email;
+    }
+  }
+
+  if (resolvedUserId && !resolvedEmail) {
+    for (const entry of state.connectedUsers.values()) {
+      if (entry.userId === resolvedUserId) {
+        resolvedEmail = entry.email;
+        break;
+      }
+    }
+  }
+
+  if (storage.isAdminEmail(resolvedEmail)) {
+    return { ok: false, error: 'Cannot ban administrator account.', status: 403 };
+  }
+
+  if (!resolvedUserId && !resolvedEmail) {
+    return { ok: false, error: 'Target userId, socketId, or email is required.', status: 400 };
+  }
+
+  const updated = await storage.setBanStatus({
+    userId: resolvedUserId,
+    email: resolvedEmail,
+    isBanned: true,
+  });
+
+  for (const [sid, entry] of Array.from(state.connectedUsers.entries())) {
+    const matchesId = resolvedUserId && entry.userId === resolvedUserId;
+    const matchesEmail = resolvedEmail && entry.email === resolvedEmail;
+    if (matchesId || matchesEmail || (targetSocketId && sid === targetSocketId)) {
+      const targetSocket = io.sockets.sockets.get(sid);
+      if (targetSocket) {
+        targetSocket.emit('admin:banned', { reason });
+        targetSocket.emit('admin:account_suspended', { reason });
+        purgeSocketState(io, state, targetSocket, 'Partner disconnected');
+        targetSocket.disconnect(true);
+      }
+    }
+  }
+
+  emitAdminStateUpdate(io, state);
+  return { ok: true, user: updated };
+}
+
+function registerAdminHandlers(io, socket, state) {
+  const rejectForbidden = (ack) => {
+    if (typeof ack === 'function') ack({ ok: false, error: 'Forbidden: admin access required.' });
   };
-}
 
-async function executeAdminModerationAction({
-  io,
-  matchmakingState,
-  targetUserId,
-  action,
-  reason = '',
-  actorEmail = 'admin',
-}) {
-  const targetDb = await storage.getUser(targetUserId);
-  const live = telemetry.getLiveUser(targetUserId);
-  if (!targetDb && !live) {
-    return { error: 'User not found', status: 404 };
-  }
-
-  const targetAlias = targetDb?.alias || targetDb?.name || live?.alias || 'User';
-  const targetSocketIds = telemetry.getSocketIds(targetUserId);
-
-  if (action === 'warn') {
-    const nextWarnings = (targetDb?.warnings ?? live?.warningCount ?? 0) + 1;
-    const nextTrust = Math.max(0, (targetDb?.trustScore ?? live?.trustScore ?? 100) - 15);
-    const updatedUser = targetDb
-      ? await storage.upsertUser({
-          id: targetUserId,
-          warnings: nextWarnings,
-          trustScore: nextTrust,
-        })
-      : null;
-
-    telemetry.updateUserStatus(targetUserId, {
-      warningCount: nextWarnings,
-      trustScore: nextTrust,
-    });
-    const cleanReason =
-      String(reason || '').trim() ||
-      'An administrator issued a formal community safety warning.';
-
-    telemetry.recordEvent(targetUserId, {
-      type: 'admin_warning',
-      severity: 'high',
-      summary: `Admin warning issued by ${actorEmail}: ${cleanReason}`,
-      meta: { warningCount: nextWarnings, actorEmail },
-    });
-
-    await storage.addModerationLog({
-      source: 'admin_action',
-      action: 'warn',
-      userId: targetUserId,
-      userAlias: targetAlias,
-      actor: actorEmail,
-      reason: cleanReason,
-    });
-
-    for (const sid of targetSocketIds) {
-      const targetSocket = io.sockets.sockets.get(sid);
-      if (targetSocket) {
-        targetSocket.emit('admin:warning_received', {
-          reason: cleanReason,
-          warningCount: nextWarnings,
-          timestamp: new Date().toISOString(),
-        });
-      }
-    }
-
-    await emitAdminStateUpdate(io, matchmakingState);
-    return { ok: true, user: updatedUser ? sanitizeUser(updatedUser) : telemetry.getLiveUser(targetUserId) };
-  }
-
-  if (action === 'force_end_session') {
-    if (isProtectedAdminTarget(targetDb, live)) {
-      return {
-        error: 'Owner/moderator accounts cannot be kicked or terminated',
-        status: 403,
-      };
-    }
-    const cleanReason =
-      String(reason || '').trim() || 'Your active chat session was ended by a safety moderator.';
-
-    for (const sid of targetSocketIds) {
-      const targetSocket = io.sockets.sockets.get(sid);
-      if (targetSocket) {
-        removeFromAllQueues(matchmakingState, sid);
-        leaveCurrentRoom(io, matchmakingState, targetSocket, 'moderator_ended');
-        targetSocket.emit('admin:session_terminated', {
-          reason: cleanReason,
-          timestamp: new Date().toISOString(),
-        });
-      }
-    }
-
-    telemetry.updateUserStatus(targetUserId, {
-      status: 'lobby',
-      roomId: null,
-      partnerId: null,
-      partnerAlias: null,
-    });
-
-    telemetry.recordEvent(targetUserId, {
-      type: 'admin_force_ended',
-      severity: 'high',
-      summary: `Active session force-ended by ${actorEmail}: ${cleanReason}`,
-      meta: { actorEmail },
-    });
-
-    await storage.addModerationLog({
-      source: 'admin_action',
-      action: 'force_end',
-      userId: targetUserId,
-      userAlias: targetAlias,
-      actor: actorEmail,
-      reason: cleanReason,
-    });
-
-    broadcastPresence(io, matchmakingState);
-    await emitAdminStateUpdate(io, matchmakingState);
-    return { ok: true, user: telemetry.getLiveUser(targetUserId) };
-  }
-
-  if (action === 'force_disconnect') {
-    if (isProtectedAdminTarget(targetDb, live)) {
-      return {
-        error: 'Owner/moderator accounts cannot be disconnected or kicked',
-        status: 403,
-      };
-    }
-
-    const cleanReason =
-      String(reason || '').trim() || 'Your session was disconnected by Trust & Safety moderation.';
-
-    for (const sid of targetSocketIds) {
-      const targetSocket = io.sockets.sockets.get(sid);
-      if (targetSocket) {
-        removeFromAllQueues(matchmakingState, sid);
-        leaveCurrentRoom(io, matchmakingState, targetSocket, 'moderator_disconnected');
-        targetSocket.emit('admin:session_terminated', {
-          reason: cleanReason,
-          timestamp: new Date().toISOString(),
-        });
-        targetSocket.disconnect(true);
-      }
-    }
-
-    telemetry.updateUserStatus(targetUserId, {
-      online: false,
-      socketId: null,
-      status: 'lobby',
-      roomId: null,
-      partnerId: null,
-      partnerAlias: null,
-    });
-
-    telemetry.recordEvent(targetUserId, {
-      type: 'admin_force_disconnected',
-      severity: 'high',
-      summary: `Force-disconnected by ${actorEmail}: ${cleanReason}`,
-      meta: { actorEmail },
-    });
-
-    await storage.addModerationLog({
-      source: 'admin_action',
-      action: 'force_disconnect',
-      userId: targetUserId,
-      userAlias: targetAlias,
-      actor: actorEmail,
-      reason: cleanReason,
-    });
-
-    broadcastPresence(io, matchmakingState);
-    await emitAdminStateUpdate(io, matchmakingState);
-    return { ok: true, user: telemetry.getLiveUser(targetUserId) };
-  }
-
-  if (action === 'ban' || action === 'suspend') {
-    if (isProtectedAdminTarget(targetDb, live)) {
-      return {
-        error: 'Owner/moderator accounts cannot be suspended',
-        status: 403,
-      };
-    }
-
-    const cleanReason =
-      String(reason || '').trim() || 'Account suspended by Trust & Safety moderation.';
-
-    const updatedUser = targetDb
-      ? await storage.upsertUser({
-          id: targetUserId,
-          status: 'banned',
-          trustScore: 0,
-        })
-      : null;
-
-    for (const sid of targetSocketIds) {
-      const targetSocket = io.sockets.sockets.get(sid);
-      if (targetSocket) {
-        removeFromAllQueues(matchmakingState, sid);
-        leaveCurrentRoom(io, matchmakingState, targetSocket, 'moderator_suspended');
-        targetSocket.emit('admin:account_suspended', {
-          reason: cleanReason,
-          timestamp: new Date().toISOString(),
-        });
-        targetSocket.disconnect(true);
-      }
-    }
-
-    telemetry.updateUserStatus(targetUserId, {
-      isSuspended: true,
-      trustScore: 0,
-      online: false,
-      status: 'lobby',
-      roomId: null,
-      partnerId: null,
-      partnerAlias: null,
-    });
-
-    telemetry.recordEvent(targetUserId, {
-      type: 'admin_suspended',
-      severity: 'critical',
-      summary: `Account suspended by ${actorEmail}: ${cleanReason}`,
-      meta: { actorEmail },
-    });
-
-    await storage.addModerationLog({
-      source: 'admin_action',
-      action: 'suspend',
-      userId: targetUserId,
-      userAlias: targetAlias,
-      actor: actorEmail,
-      reason: cleanReason,
-    });
-
-    broadcastPresence(io, matchmakingState);
-    await emitAdminStateUpdate(io, matchmakingState);
-    return { ok: true, user: updatedUser ? sanitizeUser(updatedUser) : telemetry.getLiveUser(targetUserId) };
-  }
-
-  if (action === 'unban') {
-    const updatedUser = targetDb
-      ? await storage.upsertUser({
-          id: targetUserId,
-          status: 'active',
-          trustScore: Math.max(50, targetDb.trustScore || 60),
-        })
-      : null;
-
-    telemetry.updateUserStatus(targetUserId, {
-      isSuspended: false,
-      trustScore: updatedUser?.trustScore ?? 60,
-    });
-
-    telemetry.recordEvent(targetUserId, {
-      type: 'admin_unsuspended',
-      severity: 'info',
-      summary: `Account unsuspended by ${actorEmail}`,
-      meta: { actorEmail },
-    });
-
-    await storage.addModerationLog({
-      source: 'admin_action',
-      action: 'unsuspend',
-      userId: targetUserId,
-      userAlias: targetAlias,
-      actor: actorEmail,
-      reason: 'Admin lifted suspension',
-    });
-
-    await emitAdminStateUpdate(io, matchmakingState);
-    return { ok: true, user: updatedUser ? sanitizeUser(updatedUser) : telemetry.getLiveUser(targetUserId) };
-  }
-
-  return { error: 'Unsupported moderation action', status: 400 };
-}
-
-function registerAdminHandlers(io, socket, matchmakingState) {
-  if (!isAdminUser(socket.user)) return;
-
-  const observedRooms = new Set();
-  const watchedTargets = new Map(); // targetSocketId -> watchId
-
-  function stopSilentWatchTarget(targetSocketId) {
-    if (!targetSocketId || !watchedTargets.has(targetSocketId)) return;
-    const watchId = watchedTargets.get(targetSocketId);
-    watchedTargets.delete(targetSocketId);
-    socket.leave(`watch:${targetSocketId}`);
-    const targetSocket = io.sockets.sockets.get(targetSocketId);
-    if (targetSocket) {
-      targetSocket.emit('admin:silent-watch:stop', {
-        watchId,
-        targetSocketId,
-      });
-    }
-  }
-
-  function stopObservingRoom(roomId) {
-    if (!roomId || !observedRooms.has(roomId)) return;
-    observedRooms.delete(roomId);
+  const stopWatchingRoom = (roomId) => {
+    if (!roomId) return;
     socket.leave(`observe:${roomId}`);
-    const room = matchmakingState.rooms.get(roomId);
-    const targetAliases = room ? room.members.map((m) => m.alias).join(' & ') : roomId;
-    if (room) {
-      for (const member of room.members) {
-        io.to(member.socketId).emit('webrtc:observer_stop', {
+    const room = state.activeRooms.get(roomId);
+    if (room && room.adminObservers?.has(socket.id)) {
+      room.adminObservers.delete(socket.id);
+      for (const peerSocketId of room.users) {
+        io.to(peerSocketId).emit('webrtc:observer_stop', {
           roomId,
           adminSocketId: socket.id,
         });
       }
     }
-    storage
-      .addModerationLog({
-        source: 'admin_action',
-        action: 'silent_observe_stop',
-        userId: roomId,
-        userAlias: targetAliases,
-        actor: socket.user.email,
-        reason: `Stopped silent observation of room ${roomId}`,
-      })
-      .then(() => emitAdminStateUpdate(io, matchmakingState))
-      .catch(() => {});
+    socket.emit('admin:observe_room_ended', { roomId });
+  };
+
+  const stopAllWatchedRooms = () => {
+    for (const room of state.activeRooms.values()) {
+      if (room.adminObservers?.has(socket.id)) {
+        stopWatchingRoom(room.roomId);
+      }
+    }
+  };
+
+  if (isAdminUser(socket.user)) {
+    socket.join('admins');
+    socket.emit('admin:state_update', buildAdminStatePayload(io, state));
   }
 
-  socket.join('admins');
-  emitAdminStateUpdate(io, matchmakingState);
-
-  socket.on('admin:observe_room', async ({ roomId } = {}, ack) => {
-    if (!isAdminUser(socket.user)) {
-      if (typeof ack === 'function') ack({ ok: false, error: 'Forbidden' });
-      return;
-    }
-    const room = roomId ? matchmakingState.rooms.get(roomId) : null;
-    if (!room || room.isSolo || room.isBot || room.type === 'underage_support') {
-      if (typeof ack === 'function') {
-        ack({ ok: false, error: 'Room is unavailable for live observation.' });
-      }
-      return;
-    }
-
-    // Verify every participant has recorded Terms & Privacy Policy acceptance (policyAcceptedAt)
-    for (const member of room.members) {
-      const memberRecord = await storage.getUser(member.userId);
-      if (!memberRecord?.policyAcceptedAt) {
-        if (typeof ack === 'function') {
-          ack({
-            ok: false,
-            error: 'Live observation requires all participants to have accepted the Privacy Policy & Terms.',
-          });
-        }
-        return;
-      }
-    }
-
-    // Stop observing any previous rooms before joining this room
-    for (const prevRoomId of Array.from(observedRooms)) {
-      if (prevRoomId !== roomId) stopObservingRoom(prevRoomId);
-    }
-
-    observedRooms.add(roomId);
-    socket.join(`observe:${roomId}`);
-
-    for (const member of room.members) {
-      io.to(member.socketId).emit('webrtc:observer_request', {
-        roomId,
-        adminSocketId: socket.id,
-      });
-    }
-
-    await storage.addModerationLog({
-      source: 'admin_action',
-      action: 'silent_observe_start',
-      userId: roomId,
-      userAlias: room.members.map((m) => m.alias).join(' & '),
-      actor: socket.user.email,
-      reason: `Started silent observation of ${room.type} room ${roomId}`,
-    });
-    emitAdminStateUpdate(io, matchmakingState);
-
-    if (typeof ack === 'function') {
-      ack({
-        ok: true,
-        roomId,
-        roomType: room.type,
-        participants: room.members.map((m) => ({
-          socketId: m.socketId,
-          userId: m.userId,
-          alias: m.alias,
-        })),
-      });
-    }
-  });
-
-  socket.on('admin:stop_observe', ({ roomId } = {}, ack) => {
-    if (!isAdminUser(socket.user)) return;
-    if (roomId) {
-      stopObservingRoom(roomId);
-    } else {
-      for (const activeId of Array.from(observedRooms)) {
-        stopObservingRoom(activeId);
-      }
-    }
-    if (typeof ack === 'function') ack({ ok: true });
-  });
-
-  socket.on('disconnect', () => {
-    for (const activeId of Array.from(observedRooms)) {
-      stopObservingRoom(activeId);
-    }
-    for (const targetSid of Array.from(watchedTargets.keys())) {
-      stopSilentWatchTarget(targetSid);
-    }
-  });
-
-  socket.on('admin:request_online_users', (ack) => {
-    if (!isAdminUser(socket.user)) {
-      if (typeof ack === 'function') ack({ ok: false, error: 'Forbidden' });
-      return;
-    }
-    const users = telemetry.getOnlineRosterSnapshot();
-    if (typeof ack === 'function') {
-      ack({ ok: true, users });
-    } else {
-      socket.emit('admin:online-users', { users, timestamp: new Date().toISOString() });
-    }
-  });
-
-  socket.on('admin:silent-watch:start', async ({ targetSocketId, targetUserId } = {}, ack) => {
-    if (!isAdminUser(socket.user)) {
-      if (typeof ack === 'function') ack({ ok: false, error: 'Forbidden' });
-      return;
-    }
-
-    let resolvedSocketId = targetSocketId;
-    if (!resolvedSocketId && targetUserId) {
-      resolvedSocketId =
-        telemetry.getOnlineSessionByUserId(targetUserId)?.socketId ||
-        telemetry.getSocketIds(targetUserId)[0] ||
-        null;
-    }
-
-    const targetSocket = resolvedSocketId ? io.sockets.sockets.get(resolvedSocketId) : null;
-    if (!targetSocket) {
-      if (typeof ack === 'function') {
-        ack({ ok: false, error: 'Target user session is offline.' });
-      }
-      return;
-    }
-
-    for (const prevSid of Array.from(watchedTargets.keys())) {
-      if (prevSid !== resolvedSocketId) stopSilentWatchTarget(prevSid);
-    }
-
-    const watchId = `${socket.id}:${resolvedSocketId}`;
-    watchedTargets.set(resolvedSocketId, watchId);
-    socket.join(`watch:${resolvedSocketId}`);
-
-    const session = telemetry.getOnlineSession(resolvedSocketId);
-    const resolvedUserId = session?.userId || targetSocket.user?.id || targetUserId;
-    const snapshot = resolvedUserId
-      ? await inspectUserSnapshot(resolvedUserId, matchmakingState)
-      : null;
-
-    await storage.addModerationLog({
-      source: 'admin_action',
-      action: 'silent_watch_start',
-      userId: resolvedUserId || resolvedSocketId,
-      userAlias: session?.name || targetSocket.user?.alias || targetSocket.user?.name || 'User',
-      actor: socket.user.email,
-      reason: `Started silent watch (${session?.status || 'lobby'})`,
-    });
-    emitAdminStateUpdate(io, matchmakingState);
-
-    if (typeof ack === 'function') {
-      ack({
-        ok: true,
-        watchId,
-        targetSocketId: resolvedSocketId,
-        snapshot: {
-          session,
-          ...(snapshot || {}),
-        },
-      });
-    }
-  });
-
-  socket.on('admin:silent-watch:offer', ({ targetSocketId, watchId, sdp } = {}) => {
-    if (!isAdminUser(socket.user) || !targetSocketId || !watchId || !sdp) return;
-    if (!socket.rooms.has(`watch:${targetSocketId}`)) return;
-    const targetSocket = io.sockets.sockets.get(targetSocketId);
-    if (!targetSocket) return;
-    targetSocket.emit('admin:silent-watch:offer', {
-      watchId,
-      adminSocketId: socket.id,
-      sdp,
-    });
-  });
-
-  socket.on('admin:silent-watch:stop', ({ targetSocketId } = {}, ack) => {
-    if (!isAdminUser(socket.user)) return;
-    if (targetSocketId) {
-      stopSilentWatchTarget(targetSocketId);
-    } else {
-      for (const sid of Array.from(watchedTargets.keys())) {
-        stopSilentWatchTarget(sid);
-      }
-    }
-    if (typeof ack === 'function') ack({ ok: true });
-  });
-
-  socket.on('admin:request_state', async (ack) => {
-    if (!isAdminUser(socket.user)) return;
-    const payload = await buildAdminStatePayload(matchmakingState, io);
+  socket.on('admin:request_state', (payloadOrAck, maybeAck) => {
+    const ack = typeof payloadOrAck === 'function' ? payloadOrAck : maybeAck;
+    if (!isAdminUser(socket.user)) return rejectForbidden(ack);
+    const payload = buildAdminStatePayload(io, state);
     if (typeof ack === 'function') {
       ack({ ok: true, data: payload });
     } else {
@@ -675,150 +201,167 @@ function registerAdminHandlers(io, socket, matchmakingState) {
     }
   });
 
-  socket.on('admin:inspect_user', async ({ userId } = {}, ack) => {
-    if (!isAdminUser(socket.user)) {
-      if (typeof ack === 'function') ack({ ok: false, error: 'Forbidden' });
+  socket.on('admin:kick', ({ targetSocketId, targetUserId, reason } = {}, ack) => {
+    if (!isAdminUser(socket.user)) return rejectForbidden(ack);
+    if (targetSocketId && targetSocketId === socket.id) {
+      if (typeof ack === 'function') ack({ ok: false, error: 'Cannot kick yourself.' });
       return;
     }
-    if (!userId) {
-      if (typeof ack === 'function') ack({ ok: false, error: 'userId is required' });
+    const result = kickTargetSockets(io, state, { targetSocketId, targetUserId, reason });
+    emitAdminStateUpdate(io, state);
+    if (typeof ack === 'function') ack(result);
+  });
+
+  socket.on('admin:ban', async ({ targetSocketId, targetUserId, email, reason } = {}, ack) => {
+    if (!isAdminUser(socket.user)) return rejectForbidden(ack);
+    const result = await banTargetUser(io, state, { targetSocketId, targetUserId, email, reason });
+    if (typeof ack === 'function') ack(result);
+  });
+
+  socket.on('admin:watch', ({ roomId } = {}, ack) => {
+    if (!isAdminUser(socket.user)) return rejectForbidden(ack);
+    const room = roomId ? state.activeRooms.get(roomId) : null;
+
+    // Strictly 2-user in-call rooms ONLY — reject solo/lobby/queue!
+    if (!room || room.users.length !== 2) {
+      if (typeof ack === 'function') {
+        ack({
+          ok: false,
+          error: 'Silent watch is available ONLY on active 2-user in-call rooms.',
+        });
+      }
       return;
     }
-    const snapshot = await inspectUserSnapshot(userId, matchmakingState);
-    if (!snapshot) {
-      if (typeof ack === 'function') ack({ ok: false, error: 'User not found' });
+
+    const activePeers = room.users
+      .map((sid) => ({ sid, sock: io.sockets.sockets.get(sid), entry: state.connectedUsers.get(sid) }))
+      .filter((p) => p.sock && p.entry && p.entry.status === 'in-call');
+
+    if (activePeers.length !== 2) {
+      if (typeof ack === 'function') {
+        ack({ ok: false, error: 'Both participants must be actively in-call.' });
+      }
       return;
     }
+
+    // Stop watching any other rooms first
+    for (const r of state.activeRooms.values()) {
+      if (r.roomId !== roomId && r.adminObservers?.has(socket.id)) {
+        stopWatchingRoom(r.roomId);
+      }
+    }
+
+    room.adminObservers.add(socket.id);
+    socket.join(`observe:${roomId}`);
+
+    for (const peerSocketId of room.users) {
+      io.to(peerSocketId).emit('webrtc:observer_request', {
+        roomId,
+        adminSocketId: socket.id,
+      });
+    }
+
+    emitAdminStateUpdate(io, state);
+
     if (typeof ack === 'function') {
-      ack({ ok: true, data: snapshot });
+      ack({
+        ok: true,
+        roomId,
+        mode: room.mode,
+        users: activePeers.map((p) => p.entry),
+      });
+    }
+  });
+
+  const handleStopWatch = ({ roomId } = {}, ack) => {
+    if (!isAdminUser(socket.user)) return rejectForbidden(ack);
+    if (roomId) {
+      stopWatchingRoom(roomId);
     } else {
-      socket.emit('admin:user_inspected', snapshot);
+      stopAllWatchedRooms();
     }
-  });
-
-  socket.on('admin:warn_user', async ({ userId, reason } = {}, ack) => {
-    if (!isAdminUser(socket.user)) return;
-    const result = await executeAdminModerationAction({
-      io,
-      matchmakingState,
-      targetUserId: userId,
-      action: 'warn',
-      reason,
-      actorEmail: socket.user.email,
-    });
-    if (typeof ack === 'function') ack(result);
-  });
-
-  socket.on('admin:force_end_session', async ({ userId, reason } = {}, ack) => {
-    if (!isAdminUser(socket.user)) return;
-    const result = await executeAdminModerationAction({
-      io,
-      matchmakingState,
-      targetUserId: userId,
-      action: 'force_end_session',
-      reason,
-      actorEmail: socket.user.email,
-    });
-    if (typeof ack === 'function') ack(result);
-  });
-
-  socket.on('admin:force_disconnect', async ({ userId, reason } = {}, ack) => {
-    if (!isAdminUser(socket.user)) return;
-    const result = await executeAdminModerationAction({
-      io,
-      matchmakingState,
-      targetUserId: userId,
-      action: 'force_disconnect',
-      reason,
-      actorEmail: socket.user.email,
-    });
-    if (typeof ack === 'function') ack(result);
-  });
-
-  socket.on('admin:suspend_user', async ({ userId, reason } = {}, ack) => {
-    if (!isAdminUser(socket.user)) return;
-    const result = await executeAdminModerationAction({
-      io,
-      matchmakingState,
-      targetUserId: userId,
-      action: 'suspend',
-      reason,
-      actorEmail: socket.user.email,
-    });
-    if (typeof ack === 'function') ack(result);
-  });
-
-  socket.on('admin:broadcast', async ({ message = '', severity = 'info', clear = false } = {}, ack) => {
-    if (!isAdminUser(socket.user)) {
-      if (typeof ack === 'function') ack({ ok: false, error: 'Forbidden' });
-      return;
-    }
-    const result = await executeBroadcast({
-      io,
-      matchmakingState,
-      message,
-      severity,
-      clear,
-      actorEmail: socket.user.email,
-    });
-    if (typeof ack === 'function') ack(result);
-  });
-}
-
-async function executeBroadcast({
-  io,
-  matchmakingState,
-  message = '',
-  severity = 'info',
-  clear = false,
-  actorEmail = 'admin',
-}) {
-  const cleanMessage = String(message || '').trim().slice(0, 300);
-  if (clear || !cleanMessage) {
-    if (matchmakingState) matchmakingState.activeAnnouncement = null;
-    io.emit('platform:announcement', null);
-    await storage.addModerationLog({
-      source: 'admin_action',
-      action: 'broadcast',
-      userId: 'all_users',
-      userAlias: 'Global Platform',
-      actor: actorEmail,
-      reason: 'Cleared active platform announcement',
-    });
-    await emitAdminStateUpdate(io, matchmakingState);
-    return { ok: true, announcement: null };
-  }
-
-  const announcement = {
-    id: `ann_${Date.now()}`,
-    message: cleanMessage,
-    severity: ['info', 'warning', 'urgent'].includes(severity) ? severity : 'info',
-    actor: actorEmail,
-    timestamp: new Date().toISOString(),
+    emitAdminStateUpdate(io, state);
+    if (typeof ack === 'function') ack({ ok: true });
   };
 
-  if (matchmakingState) matchmakingState.activeAnnouncement = announcement;
-  io.emit('platform:announcement', announcement);
+  socket.on('admin:stop_watch', handleStopWatch);
+  socket.on('admin:stop-watch', handleStopWatch);
 
-  await storage.addModerationLog({
-    source: 'admin_action',
-    action: 'broadcast',
-    userId: 'all_users',
-    userAlias: 'Global Platform',
-    actor: actorEmail,
-    reason: cleanMessage,
+  socket.on('admin:join-user', ({ targetSocketId, targetUserId, mode } = {}, ack) => {
+    if (!isAdminUser(socket.user)) return rejectForbidden(ack);
+
+    let targetEntry = targetSocketId ? state.connectedUsers.get(targetSocketId) : null;
+    if (!targetEntry && targetUserId) {
+      for (const entry of state.connectedUsers.values()) {
+        if (entry.userId === targetUserId) {
+          targetEntry = entry;
+          break;
+        }
+      }
+    }
+
+    if (!targetEntry || targetEntry.socketId === socket.id) {
+      if (typeof ack === 'function') ack({ ok: false, error: 'Target user not found.' });
+      return;
+    }
+
+    if (targetEntry.status !== 'queue' && targetEntry.status !== 'idle') {
+      if (typeof ack === 'function') {
+        ack({ ok: false, error: 'User is already in an active call.' });
+      }
+      return;
+    }
+
+    const targetSocket = io.sockets.sockets.get(targetEntry.socketId);
+    if (!targetSocket) {
+      if (typeof ack === 'function') ack({ ok: false, error: 'Target socket disconnected.' });
+      return;
+    }
+
+    stopAllWatchedRooms();
+    removeFromAllQueues(state, socket.id);
+    leaveCurrentRoom(io, state, socket, 'admin_joined_user');
+
+    let resolvedMode = 'normal';
+    if (targetEntry.status === 'queue' && targetEntry.mode === 'fling') {
+      resolvedMode = 'fling';
+    } else if (mode === 'fling' && targetEntry.age_verified) {
+      resolvedMode = 'fling';
+    }
+
+    removeFromAllQueues(state, targetEntry.socketId);
+
+    const room = pairSocketsIntoRoom(io, state, targetEntry.socketId, socket.id, resolvedMode);
+    if (!room) {
+      if (typeof ack === 'function') ack({ ok: false, error: 'Failed to pair with user.' });
+      return;
+    }
+
+    broadcastPresence(io, state);
+    emitAdminStateUpdate(io, state);
+
+    if (typeof ack === 'function') {
+      ack({
+        ok: true,
+        roomId: room.roomId,
+        mode: room.mode,
+        targetSocketId: targetEntry.socketId,
+      });
+    }
   });
-  await emitAdminStateUpdate(io, matchmakingState);
-  return { ok: true, announcement };
+
+  socket.on('disconnect', () => {
+    if (isAdminUser(socket.user)) {
+      stopAllWatchedRooms();
+      emitAdminStateUpdate(io, state);
+    }
+  });
 }
 
 module.exports = {
-  isAdminUser,
-  mapTierToStatus,
   buildAdminStatePayload,
   emitAdminStateUpdate,
-  inspectUserSnapshot,
-  executeAdminModerationAction,
-  executeBroadcast,
+  kickTargetSockets,
+  banTargetUser,
   registerAdminHandlers,
 };

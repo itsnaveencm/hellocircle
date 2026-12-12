@@ -1,43 +1,65 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Route, Routes, useNavigate, useLocation } from 'react-router-dom';
-import {
-  ArrowLeft,
-  Gamepad2,
-  Globe,
-  Heart,
-  Loader2,
-  LogOut,
-  Megaphone,
-  Radio,
-  Server,
-  Shield,
-  ShieldCheck,
-  Users,
-  Video,
-} from 'lucide-react';
+import { Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { AlertTriangle, Flame, Loader2, LogOut, Server, Shield, X } from 'lucide-react';
 
-import { DEFAULT_ICE_SERVERS, useSilentWatchResponder, useSocket } from './hooks/useSocket';
+import { useSocket } from './hooks/useSocket';
 import { useTelegramWebApp } from './hooks/useTelegramWebApp';
-import { SUPPORTED_LANGUAGES } from './utils/i18nRules';
-import { MY_COUNTRY_OPTIONS, detectDefaultCountry } from './utils/countries';
-import { playMatchChime } from './utils/soundEffects';
+import {
+  clearSupabaseSession,
+  fetchSupabaseUser,
+  hydrateSupabaseProfile,
+  isSupabaseConfigured,
+  parseSupabaseHashCallback,
+  updateSupabaseProfile,
+  validateClientEnv,
+} from './utils/supabaseClient';
 import AuthGate, { LegalPolicyPage } from './components/AuthGate';
 import OnboardingCards from './components/OnboardingCards';
-import UnderageSupportQueue from './components/UnderageSupportQueue';
 import TierSelector from './components/TierSelector';
-import ModeratedIcebreakerRoom from './components/ModeratedIcebreakerRoom';
-import OpenChatRoom from './components/OpenChatRoom';
+import TheaterWorkspace from './components/TheaterWorkspace';
 import AdminDashboard from './components/AdminDashboard';
-import {
-  CommunityView,
-  MiniGamesLobbyView,
-  SafetyHubView,
-} from './components/SafetyCommunityViews';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
-const TOKEN_KEY = 'kindred_session_token';
-const USER_ID_KEY = 'kindred_session_user_id';
-const PREFS_STORAGE_KEY = 'kindred_lobby_prefs';
+const ENV = validateClientEnv();
+const API_URL =
+  ENV.apiUrl ||
+  String(
+    import.meta.env.VITE_API_URL || import.meta.env.VITE_SERVER_URL || 'http://localhost:5000'
+  )
+    .trim()
+    .replace(/\/+$/, '');
+
+// Ephemeral tab-only session keys (localStorage is strictly limited to the 4 UI preference keys).
+const SESSION_TOKEN_KEY = 'hc_session_token';
+const SESSION_USER_ID_KEY = 'hc_session_user_id';
+
+// Allowed localStorage UI preference keys:
+const LS_POLICY_KEY = 'hc_policy_accepted';
+const LS_AGE_KEY = 'hc_age_verified';
+const LS_CAM_KEY = 'hc_preferred_cam';
+const LS_MIC_KEY = 'hc_preferred_mic';
+
+function isAdminEmail(email) {
+  return String(email || '').trim().toLowerCase() === 'cmnaveeen@gmail.com';
+}
+
+function readBoolPref(key, fallback = false) {
+  try {
+    const val = localStorage.getItem(key);
+    if (val === 'true') return true;
+    if (val === 'false') return false;
+  } catch {
+    // ignore storage read error
+  }
+  return fallback;
+}
+
+function writeBoolPref(key, val) {
+  try {
+    localStorage.setItem(key, val ? 'true' : 'false');
+  } catch {
+    // ignore storage write error
+  }
+}
 
 function decodeTokenUserId(jwtToken) {
   if (!jwtToken || typeof jwtToken !== 'string') return null;
@@ -48,7 +70,7 @@ function decodeTokenUserId(jwtToken) {
     const padLen = (4 - (base64.length % 4)) % 4;
     const jsonStr = atob(base64 + '='.repeat(padLen));
     const payload = JSON.parse(jsonStr);
-    return payload?.userId ? String(payload.userId) : null;
+    return payload?.userId ? String(payload.userId) : payload?.sub ? String(payload.sub) : null;
   } catch {
     return null;
   }
@@ -80,7 +102,31 @@ function getExpectedTelegramUserId() {
 }
 
 function resolveInitialToken() {
-  const storedToken = localStorage.getItem(TOKEN_KEY) || '';
+  // Remove any legacy non-preference localStorage keys if left over from older builds.
+  try {
+    localStorage.removeItem('kindred_session_token');
+    localStorage.removeItem('kindred_session_user_id');
+    localStorage.removeItem('kindred_lobby_prefs');
+  } catch {
+    // ignore
+  }
+
+  const hashSession = parseSupabaseHashCallback();
+  if (hashSession?.access_token) {
+    try {
+      sessionStorage.setItem(SESSION_TOKEN_KEY, hashSession.access_token);
+    } catch {
+      // ignore
+    }
+    return hashSession.access_token;
+  }
+
+  let storedToken = '';
+  try {
+    storedToken = sessionStorage.getItem(SESSION_TOKEN_KEY) || '';
+  } catch {
+    storedToken = '';
+  }
   if (!storedToken) return '';
 
   const tgInitData =
@@ -91,7 +137,12 @@ function resolveInitialToken() {
   if (tgInitData) {
     const expectedTgId = getExpectedTelegramUserId();
     const tokenUserId = decodeTokenUserId(storedToken);
-    const storedUserId = localStorage.getItem(USER_ID_KEY) || '';
+    let storedUserId = '';
+    try {
+      storedUserId = sessionStorage.getItem(SESSION_USER_ID_KEY) || '';
+    } catch {
+      storedUserId = '';
+    }
 
     if (
       !expectedTgId ||
@@ -99,9 +150,12 @@ function resolveInitialToken() {
       tokenUserId !== expectedTgId ||
       (storedUserId && storedUserId !== expectedTgId)
     ) {
-      localStorage.removeItem(TOKEN_KEY);
-      localStorage.removeItem(USER_ID_KEY);
-      localStorage.removeItem(PREFS_STORAGE_KEY);
+      try {
+        sessionStorage.removeItem(SESSION_TOKEN_KEY);
+        sessionStorage.removeItem(SESSION_USER_ID_KEY);
+      } catch {
+        // ignore
+      }
       return '';
     }
   }
@@ -109,25 +163,64 @@ function resolveInitialToken() {
 }
 
 function clearStoredSession() {
-  localStorage.removeItem(TOKEN_KEY);
-  localStorage.removeItem(USER_ID_KEY);
-}
-
-function loadSavedLobbyPrefs() {
   try {
-    const raw = localStorage.getItem(PREFS_STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
+    sessionStorage.removeItem(SESSION_TOKEN_KEY);
+    sessionStorage.removeItem(SESSION_USER_ID_KEY);
   } catch {
-    // ignore storage read error
+    // ignore
   }
-  return {};
+  clearSupabaseSession();
 }
 
-function HelloCircleLogo() {
+function AgeConfirmModal({ open, busy, error, onConfirm, onClose }) {
+  if (!open) return null;
   return (
-    <div className="relative h-9 w-9 rounded-full p-[2.5px] bg-gradient-to-tr from-teal-400 via-cyan-300 to-violet-500 shadow-[0_0_18px_rgba(34,211,238,0.35)] shrink-0">
-      <div className="h-full w-full rounded-full bg-[#0B0E14] flex items-center justify-center">
-        <span className="h-3 w-3 rounded-full bg-gradient-to-tr from-teal-400 to-cyan-300" />
+    <div className="fixed inset-0 z-50 bg-[#000000]/90 flex items-center justify-center p-4">
+      <div className="w-full max-w-md amoled-panel p-5 space-y-4">
+        <div className="flex items-center justify-between border-b border-[#1E1B29] pb-3">
+          <div className="flex items-center gap-2">
+            <Flame className="w-4 h-4 text-[#A855F7]" />
+            <h2 className="font-dot text-sm text-[#F4F4F5]">FLING 18+ CONFIRMATION</h2>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onClose}
+            className="text-[#8E8A9E] hover:text-[#F4F4F5] transition-snap"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <p className="text-xs text-[#8E8A9E] leading-relaxed">
+          Fling 18+ is strictly for consenting adults aged 18 or older. Camera and microphone start
+          OFF by default when paired. Confirming saves your 18+ status to your profile.
+        </p>
+
+        {error && (
+          <div className="rounded-[4px] border border-[#F43F5E] bg-[#000000] px-3 py-2 text-xs text-[#F43F5E]">
+            {error}
+          </div>
+        )}
+
+        <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#1E1B29]">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onClose}
+            className="amoled-btn px-3.5 py-2 text-xs font-medium"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onConfirm}
+            className="btn-fling px-4 py-2 text-xs disabled:opacity-50"
+          >
+            {busy ? 'Confirming...' : 'I am 18+ — Unlock Fling'}
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -137,36 +230,17 @@ export default function App() {
   const [token, setToken] = useState(() => resolveInitialToken());
   const [user, setUser] = useState(null);
   const [hydrating, setHydrating] = useState(() => Boolean(resolveInitialToken()));
-  const [queueTier, setQueueTier] = useState(null); // null | 'icebreaker' | 'open'
+  const [authError, setAuthError] = useState('');
+
+  const [activeMode, setActiveMode] = useState('normal'); // 'normal' | 'fling'
+  const [queueMode, setQueueMode] = useState(null); // null | 'normal' | 'fling'
   const [roomData, setRoomData] = useState(null);
   const [matchError, setMatchError] = useState('');
-  const [moderationNotice, setModerationNotice] = useState(null);
-  const [duplicateSession, setDuplicateSession] = useState(null);
-  const [humanAvailableBanner, setHumanAvailableBanner] = useState(null);
-  const [announcement, setAnnouncement] = useState(null);
+  const [noticeBanner, setNoticeBanner] = useState('');
 
-  // Navigation & Theater UI preferences
-  const [activeNavTab, setActiveNavTab] = useState('video'); // video | games | safety | community
-  const [focusGamesSignal, setFocusGamesSignal] = useState(0);
-  const [autoReconnect, setAutoReconnect] = useState(false);
-  const [soundEnabled, setSoundEnabled] = useState(true);
-  const [textOnlyMode, setTextOnlyMode] = useState(() =>
-    Boolean(typeof window !== 'undefined' && window.Telegram?.WebApp?.initData?.trim())
-  );
-  const [apiLatencyMs, setApiLatencyMs] = useState(null);
-  const [streamStats, setStreamStats] = useState({ latencyMs: null, quality: 'HD' });
-
-  const [matchPrefs, setMatchPrefs] = useState(() => {
-    const saved = loadSavedLobbyPrefs();
-    return {
-      language: saved.language || null,
-      gender: saved.gender || null,
-      seekingGender: saved.seekingGender || null,
-      country: saved.country || null,
-      seekingCountry: saved.seekingCountry || 'GLOBAL',
-      interests: Array.isArray(saved.interests) ? saved.interests : null,
-    };
-  });
+  const [ageModalOpen, setAgeModalOpen] = useState(false);
+  const [ageConfirmBusy, setAgeConfirmBusy] = useState(false);
+  const [ageConfirmError, setAgeConfirmError] = useState('');
 
   const [serverReady, setServerReady] = useState(false);
   const [showWakingScreen, setShowWakingScreen] = useState(false);
@@ -175,85 +249,46 @@ export default function App() {
   const navigate = useNavigate();
   const location = useLocation();
   const { socket, connected, connectionError, presence } = useSocket(token);
-  const {
-    isTelegram,
-    initData,
-    tgUser,
-    startParamInfo,
-    openExternalBrowser,
-    shareTelegramInvite,
-  } = useTelegramWebApp();
+  const { isTelegram, initData, tgUser, openExternalBrowser } = useTelegramWebApp();
 
   const [telegramAuthLoading, setTelegramAuthLoading] = useState(false);
   const [telegramAuthError, setTelegramAuthError] = useState('');
   const [telegramAuthAttempt, setTelegramAuthAttempt] = useState(0);
 
+  // Media hardware management
   const rawMediaStreamRef = useRef(null);
+  const mediaGenerationRef = useRef(0);
   const rawAcquirePromiseRef = useRef(null);
-  const hardwareStateRef = useRef({ hasHardwareStream: false, permissionDenied: false });
-  const publicMediaStateRef = useRef({ isPublicCamOn: false, isPublicMicOn: false });
-  const emitPresenceRef = useRef(null);
+  const safetyAuthorizedRef = useRef(false);
+  const [safetyAuthorized, setSafetyAuthorized] = useState(false);
+  const [, setObserverActive] = useState(false);
 
-  const buildPresencePayload = useCallback(() => {
-    const page = location.pathname === '/admin'
-      ? 'admin'
-      : roomData
-        ? `room:${roomData.roomType || 'open'}`
-        : queueTier
-          ? `queue:${queueTier}`
-          : activeNavTab;
-    return {
-      page,
-      hasHardwareStream: Boolean(hardwareStateRef.current.hasHardwareStream),
-      permissionDenied: Boolean(hardwareStateRef.current.permissionDenied),
-      isPublicCamOn: Boolean(publicMediaStateRef.current.isPublicCamOn),
-      isPublicMicOn: Boolean(publicMediaStateRef.current.isPublicMicOn),
-      cameraEnabled: Boolean(publicMediaStateRef.current.isPublicCamOn),
-      micEnabled: Boolean(publicMediaStateRef.current.isPublicMicOn),
-      textOnlyMode: Boolean(textOnlyMode),
-      seekingGender: matchPrefs.seekingGender || user?.seekingGender || 'everyone',
-      seekingCountry: matchPrefs.seekingCountry || user?.seekingCountry || 'GLOBAL',
-      country: matchPrefs.country || user?.country || 'GLOBAL',
-      language: matchPrefs.language || user?.language || 'en',
-      interests: Array.isArray(matchPrefs.interests) ? matchPrefs.interests : user?.interests || [],
-    };
-  }, [
-    location.pathname,
-    roomData,
-    queueTier,
-    activeNavTab,
-    textOnlyMode,
-    matchPrefs,
-    user,
-  ]);
-
-  const emitPresenceState = useCallback(() => {
-    if (socket && connected && user?.onboarded) {
-      socket.emit('session:presence-state', buildPresencePayload());
-    }
-  }, [socket, connected, user?.onboarded, buildPresencePayload]);
+  const [lobbyMediaStream, setLobbyMediaStream] = useState(null);
+  const [lobbyCamOn, setLobbyCamOn] = useState(() => readBoolPref(LS_CAM_KEY, false));
+  const [lobbyMicOn, setLobbyMicOn] = useState(() => readBoolPref(LS_MIC_KEY, false));
 
   useEffect(() => {
-    emitPresenceRef.current = emitPresenceState;
-  }, [emitPresenceState]);
+    const accepted = Boolean(
+      user?.policy_accepted_at || user?.policyAcceptedAt || readBoolPref(LS_POLICY_KEY, false)
+    );
+    safetyAuthorizedRef.current = accepted;
+    setSafetyAuthorized(accepted);
+  }, [user?.policy_accepted_at, user?.policyAcceptedAt]);
 
   const stopRawMediaStream = useCallback(() => {
+    mediaGenerationRef.current++;
+    window.dispatchEvent(new Event('session:release-hardware'));
     if (rawMediaStreamRef.current) {
       rawMediaStreamRef.current.getTracks().forEach((t) => t.stop());
       rawMediaStreamRef.current = null;
     }
-    hardwareStateRef.current = { hasHardwareStream: false, permissionDenied: false };
-    publicMediaStateRef.current = { isPublicCamOn: false, isPublicMicOn: false };
+    setLobbyMediaStream(null);
   }, []);
 
   const acquireRawMediaStream = useCallback(async () => {
-    if (isTelegram || user?.isUnderage) return null;
     if (!navigator.mediaDevices?.getUserMedia) {
-      hardwareStateRef.current = { hasHardwareStream: false, permissionDenied: true };
-      emitPresenceRef.current?.();
       return null;
     }
-
     const current = rawMediaStreamRef.current;
     if (current && current.getTracks().some((t) => t.readyState === 'live')) {
       return current;
@@ -262,6 +297,7 @@ export default function App() {
       return rawAcquirePromiseRef.current;
     }
 
+    const generation = mediaGenerationRef.current;
     rawAcquirePromiseRef.current = (async () => {
       let stream = null;
       try {
@@ -270,20 +306,25 @@ export default function App() {
         try {
           stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
         } catch {
-          stream = null;
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({ video: false, audio: true });
+          } catch {
+            stream = null;
+          }
         }
       }
 
+      if (generation !== mediaGenerationRef.current) {
+        stream?.getTracks().forEach((track) => track.stop());
+        return null;
+      }
       if (stream) {
         stream.getTracks().forEach((t) => {
           t.enabled = true;
         });
         rawMediaStreamRef.current = stream;
-        hardwareStateRef.current = { hasHardwareStream: true, permissionDenied: false };
-      } else {
-        hardwareStateRef.current = { hasHardwareStream: false, permissionDenied: true };
+        setLobbyMediaStream(stream);
       }
-      emitPresenceRef.current?.();
       return stream;
     })();
 
@@ -292,84 +333,66 @@ export default function App() {
     } finally {
       rawAcquirePromiseRef.current = null;
     }
-  }, [isTelegram, user?.isUnderage]);
+  }, []);
 
-  const { syncWatchStream } = useSilentWatchResponder({
-    socket,
-    iceServers: DEFAULT_ICE_SERVERS,
-    getLocalStream: () => rawMediaStreamRef.current,
-    ensureLocalStream: acquireRawMediaStream,
-    getPresenceState: buildPresencePayload,
-  });
+  const stopRawRef = useRef(stopRawMediaStream);
+  stopRawRef.current = stopRawMediaStream;
+  useEffect(() => () => stopRawRef.current(), []);
 
-  // Acquire persistent rawMediaStream immediately upon Web sign-in + onboarding gate completion
+  // Acquire preview stream automatically if user preferred cam or mic on
   useEffect(() => {
-    if (!token || !user?.onboarded || user?.isUnderage || isTelegram) {
+    if (!user || !(user.policy_accepted_at || user.policyAcceptedAt || readBoolPref(LS_POLICY_KEY, false))) {
       return;
     }
-    acquireRawMediaStream().then((stream) => {
-      if (stream) syncWatchStream(stream);
-    });
-  }, [
-    token,
-    user?.onboarded,
-    user?.isUnderage,
-    isTelegram,
-    acquireRawMediaStream,
-    syncWatchStream,
-  ]);
+    if ((lobbyCamOn || lobbyMicOn) && !rawMediaStreamRef.current) {
+      acquireRawMediaStream().then((stream) => {
+        if (!stream) {
+          setLobbyCamOn(false);
+          setLobbyMicOn(false);
+          writeBoolPref(LS_CAM_KEY, false);
+          writeBoolPref(LS_MIC_KEY, false);
+        }
+      });
+    }
+  }, [user, lobbyCamOn, lobbyMicOn, acquireRawMediaStream]);
 
-  useEffect(() => {
-    return () => stopRawMediaStream();
-  }, [stopRawMediaStream]);
+  const handleToggleLobbyCam = useCallback(async () => {
+    if (lobbyCamOn) {
+      setLobbyCamOn(false);
+      writeBoolPref(LS_CAM_KEY, false);
+      return;
+    }
+    const stream = rawMediaStreamRef.current || (await acquireRawMediaStream());
+    const hasVid = Boolean(stream?.getVideoTracks?.().some((t) => t.readyState === 'live'));
+    setLobbyCamOn(hasVid);
+    writeBoolPref(LS_CAM_KEY, hasVid);
+  }, [lobbyCamOn, acquireRawMediaStream]);
 
-  useEffect(() => {
-    emitPresenceState();
-  }, [emitPresenceState]);
+  const handleToggleLobbyMic = useCallback(async () => {
+    if (lobbyMicOn) {
+      setLobbyMicOn(false);
+      writeBoolPref(LS_MIC_KEY, false);
+      return;
+    }
+    const stream = rawMediaStreamRef.current || (await acquireRawMediaStream());
+    const hasAud = Boolean(stream?.getAudioTracks?.().some((t) => t.readyState === 'live'));
+    setLobbyMicOn(hasAud);
+    writeBoolPref(LS_MIC_KEY, hasAud);
+  }, [lobbyMicOn, acquireRawMediaStream]);
 
-  const handleReplaceRawMediaStream = useCallback(
-    (nextStream) => {
-      if (nextStream) {
-        rawMediaStreamRef.current = nextStream;
-        hardwareStateRef.current = { hasHardwareStream: true, permissionDenied: false };
-        syncWatchStream(nextStream);
-      }
-      emitPresenceState();
-    },
-    [syncWatchStream, emitPresenceState]
-  );
+  const getRawMediaStream = useCallback(() => rawMediaStreamRef.current, []);
+  const handleReplaceRawMediaStream = useCallback((nextStream) => {
+    if (nextStream) {
+      rawMediaStreamRef.current = nextStream;
+      setLobbyMediaStream(nextStream);
+    }
+  }, []);
 
-  const handlePublicMediaStateChange = useCallback(
-    (nextMedia) => {
-      publicMediaStateRef.current = {
-        isPublicCamOn: Boolean(nextMedia?.isPublicCamOn ?? nextMedia?.cameraEnabled),
-        isPublicMicOn: Boolean(nextMedia?.isPublicMicOn ?? nextMedia?.micEnabled),
-      };
-      emitPresenceState();
-    },
-    [emitPresenceState]
-  );
+  const handlePublicMediaStateChange = useCallback(() => {
+    // Public cam/mic state is synced inside TheaterWorkspace via webrtc:media-state.
+  }, []);
 
-  useEffect(() => {
-    if (!startParamInfo?.interest) return;
-    setMatchPrefs((prev) => {
-      const existing = Array.isArray(prev.interests) ? prev.interests : [];
-      if (existing.some((i) => i.toLowerCase() === startParamInfo.interest.toLowerCase())) {
-        return prev;
-      }
-      const nextInterests = [startParamInfo.interest, ...existing].slice(0, 8);
-      const next = { ...prev, interests: nextInterests };
-      try {
-        localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // ignore storage error
-      }
-      return next;
-    });
-  }, [startParamInfo]);
-
-  // Automatic Telegram Mini App authentication via HMAC-SHA256 backend verification
-  // Also enforces strict per-user session isolation if localStorage held a stale/different account.
+  // Telegram Mini App automatic auth
   useEffect(() => {
     if (!isTelegram || !initData) return undefined;
 
@@ -378,11 +401,10 @@ export default function App() {
 
     if (token && (!expectedTgId || !currentTokenUserId || currentTokenUserId !== expectedTgId)) {
       clearStoredSession();
-      localStorage.removeItem(PREFS_STORAGE_KEY);
       setToken('');
       setUser(null);
       setRoomData(null);
-      setQueueTier(null);
+      setQueueMode(null);
       return undefined;
     }
 
@@ -403,12 +425,15 @@ export default function App() {
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Telegram authentication failed');
+        if (data.user?.is_banned) {
+          throw new Error('Account restricted for violating community terms.');
+        }
         if (active) {
           if (expectedTgId && data.user?.id !== expectedTgId) {
             throw new Error('Telegram session identity mismatch detected.');
           }
-          localStorage.setItem(TOKEN_KEY, data.token);
-          if (data.user?.id) localStorage.setItem(USER_ID_KEY, data.user.id);
+          sessionStorage.setItem(SESSION_TOKEN_KEY, data.token);
+          if (data.user?.id) sessionStorage.setItem(SESSION_USER_ID_KEY, data.user.id);
           setToken(data.token);
           setUser(data.user);
         }
@@ -429,7 +454,7 @@ export default function App() {
     };
   }, [isTelegram, initData, tgUser?.id, token, telegramAuthAttempt]);
 
-  // Render Cold-Start /health probe + initial latency measurement
+  // Server /health probe
   useEffect(() => {
     let active = true;
     const startedAt = Date.now();
@@ -452,20 +477,17 @@ export default function App() {
         try {
           const controller = new AbortController();
           const reqTimeout = setTimeout(() => controller.abort(), 8000);
-          const t0 = performance.now();
           const res = await fetch(`${API_URL}/health`, { signal: controller.signal });
           clearTimeout(reqTimeout);
           if (res.ok) {
-            const rtt = Math.max(1, Math.round(performance.now() - t0));
             if (active) {
-              setApiLatencyMs(rtt);
               setServerReady(true);
               setShowWakingScreen(false);
             }
             return;
           }
         } catch {
-          // retry while Render free-tier spins up
+          // retry while server wakes up
         }
         await new Promise((r) => setTimeout(r, 2500));
       }
@@ -480,21 +502,36 @@ export default function App() {
     };
   }, []);
 
+  // Hydrate authenticated user + Supabase profile on boot/token change
   useEffect(() => {
     if (!token) {
       setHydrating(false);
       return;
     }
     let active = true;
-    fetch(`${API_URL}/api/auth/me`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then(async (res) => {
-        if (!res.ok) throw new Error('Session expired');
-        return res.json();
-      })
-      .then((data) => {
+    setHydrating(true);
+
+    (async () => {
+      try {
+        if (isSupabaseConfigured()) {
+          const sbUser = await fetchSupabaseUser(token).catch(() => null);
+          if (sbUser?.id) {
+            await hydrateSupabaseProfile(sbUser, token);
+          }
+        }
+
+        const res = await fetch(`${API_URL}/api/auth/me`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 403 || data.user?.is_banned) {
+          throw new Error(data.error || 'Account restricted for violating community terms.');
+        }
+        if (!res.ok) {
+          throw new Error(data.error || 'Session expired');
+        }
         if (!active) return;
+
         const expectedTgId = isTelegram ? getExpectedTelegramUserId() : null;
         if (isTelegram && (!expectedTgId || data.user?.id !== expectedTgId)) {
           clearStoredSession();
@@ -503,282 +540,276 @@ export default function App() {
           return;
         }
         if (data.user?.id) {
-          localStorage.setItem(USER_ID_KEY, data.user.id);
+          try {
+            sessionStorage.setItem(SESSION_USER_ID_KEY, data.user.id);
+          } catch {
+            // ignore
+          }
+        }
+        if (data.user?.age_verified) {
+          writeBoolPref(LS_AGE_KEY, true);
+        }
+        if (data.user?.policy_accepted_at || data.user?.policyAcceptedAt) {
+          writeBoolPref(LS_POLICY_KEY, true);
         }
         setUser(data.user);
-      })
-      .catch(() => {
-        if (active) {
-          clearStoredSession();
-          setToken('');
-          setUser(null);
+        setAuthError('');
+      } catch (err) {
+        if (!active) return;
+        clearStoredSession();
+        setToken('');
+        setUser(null);
+        if (err.message && !err.message.includes('Session expired')) {
+          setAuthError(err.message);
         }
-      })
-      .finally(() => {
+      } finally {
         if (active) setHydrating(false);
-      });
+      }
+    })();
 
     return () => {
       active = false;
     };
   }, [token, isTelegram]);
 
+  // If browser has hc_policy_accepted cached while user.policy_accepted_at is null, sync it silently
   useEffect(() => {
-    if (!socket) return;
+    if (!user || !token) return;
+    if (!user.policy_accepted_at && !user.policyAcceptedAt && readBoolPref(LS_POLICY_KEY, false)) {
+      const cachedAge = readBoolPref(LS_AGE_KEY, false);
+      fetch(`${API_URL}/api/auth/onboarding`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          acceptedPolicy: true,
+          ageVerified: Boolean(user.age_verified || cachedAge),
+        }),
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data?.user) setUser(data.user);
+        })
+        .catch(() => {});
+    }
+  }, [user, token]);
 
-    const onQueued = ({ tier }) => {
-      if (tier !== 'underage_support') {
-        setQueueTier(tier);
-      }
-      setMatchError('');
-    };
-
-    const onMatched = (payload) => {
-      if (payload.roomType === 'underage_support') return;
-      setQueueTier(null);
-      setHumanAvailableBanner(null);
-      setRoomData(payload);
-      setActiveNavTab('video');
-      setMatchError('');
-      playMatchChime(soundEnabled);
-    };
-
-    const onError = ({ message }) => {
-      setQueueTier(null);
-      setMatchError(message || 'Matchmaking error');
-    };
-
-    const onAdminWarning = ({ reason, warningCount }) => {
-      setModerationNotice({
-        type: 'warning',
-        text: `Moderator Warning (#${warningCount}): ${reason}`,
-      });
-    };
-
-    const onSessionTerminated = ({ reason }) => {
-      setRoomData(null);
-      setQueueTier(null);
-      setModerationNotice({
-        type: 'terminated',
-        text: reason || 'Your active chat session was ended by a moderator.',
-      });
-    };
-
-    const onAccountSuspended = ({ reason }) => {
+  // Handle banned socket connect error
+  useEffect(() => {
+    if (!connectionError) return;
+    const msg = String(connectionError).toLowerCase();
+    if (msg.includes('banned') || msg.includes('forbidden')) {
       stopRawMediaStream();
       clearStoredSession();
       setToken('');
       setUser(null);
       setRoomData(null);
-      setQueueTier(null);
-      setMatchError(reason || 'Your account has been suspended by moderation.');
-    };
+      setQueueMode(null);
+      setAuthError('Account restricted for violating community terms.');
+    }
+  }, [connectionError, stopRawMediaStream]);
 
-    const onAnnouncement = (payload) => {
-      setAnnouncement(payload || null);
-    };
+  // Socket matchmaking, travel & moderation listeners
+  useEffect(() => {
+    if (!socket) return;
 
-    const onDuplicateDetected = (payload) => {
-      setDuplicateSession(payload || { message: 'Active session detected in another tab.' });
-    };
-
-    const onTakeoverReady = () => {
-      setDuplicateSession(null);
+    const onQueued = ({ mode }) => {
+      setQueueMode(mode || 'normal');
       setMatchError('');
     };
 
-    const onTakenOver = ({ message }) => {
-      setRoomData(null);
-      setQueueTier(null);
-      setHumanAvailableBanner(null);
-      setModerationNotice({
-        type: 'taken_over',
-        text: message || 'This session was taken over from another browser tab.',
-      });
+    const onQueueLeft = () => {
+      setQueueMode(null);
     };
 
-    const onHumanAvailable = (payload) => {
-      setHumanAvailableBanner(payload || { message: 'Real match found in lobby! Switch Now' });
-    };
-
-    const onFavorited = ({ favoriteUserIds }) => {
-      if (Array.isArray(favoriteUserIds)) {
-        setUser((prev) => (prev ? { ...prev, favoriteUserIds } : prev));
+    const onMatched = (payload) => {
+      setQueueMode(null);
+      setRoomData(payload);
+      if (payload?.mode) {
+        setActiveMode(payload.mode);
+      }
+      setMatchError('');
+      if (location.pathname === '/admin') {
+        navigate('/');
       }
     };
 
+    const onMatchError = (payload) => {
+      setQueueMode(null);
+      setMatchError(payload?.message || 'Matchmaking error');
+      if (payload?.code === 'AGE_VERIFICATION_REQUIRED') {
+        setAgeModalOpen(true);
+      }
+    };
+
+    const onTravelAccepted = (payload) => {
+      setActiveMode('fling');
+      setRoomData((prev) =>
+        prev
+          ? {
+              ...prev,
+              mode: payload?.mode || 'fling',
+              viewMode: payload?.viewMode || 'cam',
+            }
+          : prev
+      );
+    };
+
+    const onKicked = ({ reason } = {}) => {
+      stopRawMediaStream();
+      setRoomData(null);
+      setQueueMode(null);
+      setNoticeBanner(reason || 'Your session was disconnected by moderation.');
+    };
+
+    const onBanned = ({ reason } = {}) => {
+      stopRawMediaStream();
+      clearStoredSession();
+      setToken('');
+      setUser(null);
+      setRoomData(null);
+      setQueueMode(null);
+      setAuthError(reason || 'Account restricted for violating community terms.');
+    };
+
     socket.on('matchmaking:queued', onQueued);
+    socket.on('matchmaking:queue-left', onQueueLeft);
     socket.on('matchmaking:matched', onMatched);
-    socket.on('matchmaking:error', onError);
-    socket.on('admin:warning_received', onAdminWarning);
-    socket.on('admin:session_terminated', onSessionTerminated);
-    socket.on('admin:account_suspended', onAccountSuspended);
-    socket.on('platform:announcement', onAnnouncement);
-    socket.on('session:duplicate_detected', onDuplicateDetected);
-    socket.on('session:takeover_ready', onTakeoverReady);
-    socket.on('session:taken_over', onTakenOver);
-    socket.on('queue:human_available', onHumanAvailable);
-    socket.on('room:favorited', onFavorited);
+    socket.on('matchmaking:error', onMatchError);
+    socket.on('room:travel:accepted', onTravelAccepted);
+    socket.on('admin:kicked', onKicked);
+    socket.on('admin:session_terminated', onKicked);
+    socket.on('admin:banned', onBanned);
+    socket.on('admin:account_suspended', onBanned);
 
     return () => {
       socket.off('matchmaking:queued', onQueued);
+      socket.off('matchmaking:queue-left', onQueueLeft);
       socket.off('matchmaking:matched', onMatched);
-      socket.off('matchmaking:error', onError);
-      socket.off('admin:warning_received', onAdminWarning);
-      socket.off('admin:session_terminated', onSessionTerminated);
-      socket.off('admin:account_suspended', onAccountSuspended);
-      socket.off('platform:announcement', onAnnouncement);
-      socket.off('session:duplicate_detected', onDuplicateDetected);
-      socket.off('session:takeover_ready', onTakeoverReady);
-      socket.off('session:taken_over', onTakenOver);
-      socket.off('queue:human_available', onHumanAvailable);
-      socket.off('room:favorited', onFavorited);
+      socket.off('matchmaking:error', onMatchError);
+      socket.off('room:travel:accepted', onTravelAccepted);
+      socket.off('admin:kicked', onKicked);
+      socket.off('admin:session_terminated', onKicked);
+      socket.off('admin:banned', onBanned);
+      socket.off('admin:account_suspended', onBanned);
     };
-  }, [socket, soundEnabled, stopRawMediaStream]);
+  }, [socket, location.pathname, navigate, stopRawMediaStream]);
 
   const handleAuthenticated = useCallback((newToken, authenticatedUser) => {
-    localStorage.setItem(TOKEN_KEY, newToken);
-    if (authenticatedUser?.id) {
-      localStorage.setItem(USER_ID_KEY, authenticatedUser.id);
+    try {
+      sessionStorage.setItem(SESSION_TOKEN_KEY, newToken);
+      if (authenticatedUser?.id) {
+        sessionStorage.setItem(SESSION_USER_ID_KEY, authenticatedUser.id);
+      }
+    } catch {
+      // ignore
     }
+    setAuthError('');
+    setActiveMode('normal');
     setToken(newToken);
     setUser(authenticatedUser);
   }, []);
 
   function handleLogout() {
     socket?.emit('chat:leave-room');
+    socket?.emit('matchmaking:leave-queue');
     stopRawMediaStream();
     clearStoredSession();
     setToken('');
     setUser(null);
     setRoomData(null);
-    setQueueTier(null);
+    setQueueMode(null);
+    setActiveMode('normal');
     navigate('/');
   }
 
-  const handleUpdatePrefs = useCallback(
-    (partial) => {
-      setMatchPrefs((prev) => {
-        const next = {
-          language: partial.language ?? prev.language ?? user?.language ?? 'en',
-          gender: partial.gender ?? prev.gender ?? user?.gender ?? 'prefer_not_to_say',
-          seekingGender:
-            partial.seekingGender ?? prev.seekingGender ?? user?.seekingGender ?? 'everyone',
-          country:
-            partial.country ??
-            prev.country ??
-            (user?.country && user.country !== 'GLOBAL' ? user.country : detectDefaultCountry()),
-          seekingCountry:
-            partial.seekingCountry ?? prev.seekingCountry ?? user?.seekingCountry ?? 'GLOBAL',
-          interests: Array.isArray(partial.interests)
-            ? partial.interests
-            : prev.interests ?? user?.interests ?? [],
-        };
-        try {
-          localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(next));
-        } catch {
-          // ignore storage errors
-        }
-        setUser((u) => (u ? { ...u, ...next } : u));
-        if (token) {
-          fetch(`${API_URL}/api/auth/preferences`, {
-            method: 'PATCH',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify(next),
-          }).catch(() => {});
-        }
-        return next;
+  const handleVerifyAge18 = useCallback(async () => {
+    setAgeConfirmBusy(true);
+    setAgeConfirmError('');
+    try {
+      const res = await fetch(`${API_URL}/api/auth/age-verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ ageVerified: true }),
       });
-    },
-    [token, user]
-  );
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not confirm age');
+      }
 
-  function buildJoinPayload(tier, options = {}) {
-    return {
-      tier,
-      soloMode: Boolean(options.soloMode),
-      switchFromBot: Boolean(options.switchFromBot),
-      textOnly: Boolean(options.textOnly ?? textOnlyMode),
-      language: options.language || matchPrefs.language || user?.language || 'en',
-      gender: options.gender || matchPrefs.gender || user?.gender || 'prefer_not_to_say',
-      seekingGender:
-        options.seekingGender || matchPrefs.seekingGender || user?.seekingGender || 'everyone',
-      country:
-        options.country ||
-        matchPrefs.country ||
-        (user?.country && user.country !== 'GLOBAL' ? user.country : detectDefaultCountry()),
-      seekingCountry:
-        options.seekingCountry || matchPrefs.seekingCountry || user?.seekingCountry || 'GLOBAL',
-      interests: Array.isArray(options.interests)
-        ? options.interests
-        : matchPrefs.interests || user?.interests || [],
-    };
+      if (isSupabaseConfigured() && user?.id && token) {
+        await updateSupabaseProfile(user.id, { age_verified: true }, token).catch(() => {});
+      }
+
+      writeBoolPref(LS_AGE_KEY, true);
+      setUser((prev) => ({ ...(prev || {}), ...(data.user || {}), age_verified: true }));
+      setAgeModalOpen(false);
+      return { age_verified: true, user: data.user };
+    } catch (err) {
+      setAgeConfirmError(err.message || 'Age verification failed');
+      throw err;
+    } finally {
+      setAgeConfirmBusy(false);
+    }
+  }, [token, user?.id]);
+
+  function handleSelectModeTab(targetMode) {
+    if (location.pathname === '/admin') {
+      navigate('/');
+    }
+    if (targetMode === 'fling' && !user?.age_verified) {
+      setAgeConfirmError('');
+      setAgeModalOpen(true);
+      return;
+    }
+    if (queueMode && queueMode !== targetMode) {
+      socket?.emit('matchmaking:leave-queue');
+      setQueueMode(null);
+    }
+    if (roomData && (roomData.mode || activeMode) !== targetMode) {
+      socket?.emit('chat:leave-room');
+      setRoomData(null);
+    }
+    setActiveMode(targetMode);
   }
 
-  function handleSelectTier(tier, options = {}) {
+  function handleStartMatch(modeOverride) {
     if (!socket) return;
+    const mode = modeOverride || activeMode;
+    if (mode === 'fling' && !user?.age_verified) {
+      setAgeConfirmError('');
+      setAgeModalOpen(true);
+      return;
+    }
     setMatchError('');
-    setActiveNavTab('video');
-    const payload = buildJoinPayload(tier, options);
-    handleUpdatePrefs({
-      language: payload.language,
-      gender: payload.gender,
-      seekingGender: payload.seekingGender,
-      country: payload.country,
-      seekingCountry: payload.seekingCountry,
-      interests: payload.interests,
-    });
-    socket.emit('matchmaking:join', payload);
+    setQueueMode(mode);
+    socket.emit('matchmaking:join', { mode });
   }
 
   function handleCancelQueue() {
     socket?.emit('matchmaking:leave-queue');
-    setQueueTier(null);
+    setQueueMode(null);
   }
 
   function handleLeaveRoom() {
     socket?.emit('chat:leave-room');
     setRoomData(null);
-    setQueueTier(null);
-    setHumanAvailableBanner(null);
+    setQueueMode(null);
   }
 
   function handleNextMatch() {
-    const targetTier = roomData?.roomType || 'open';
-    socket?.emit('chat:leave-room');
+    const mode = roomData?.mode || activeMode;
+    socket?.emit('matchmaking:skip');
     setRoomData(null);
-    setHumanAvailableBanner(null);
-    socket?.emit('matchmaking:join', buildJoinPayload(targetTier, { soloMode: false }));
+    setQueueMode(mode);
   }
 
-  function handleSwitchToHuman() {
-    const targetTier = humanAvailableBanner?.tier || roomData?.roomType || 'icebreaker';
-    socket?.emit('chat:leave-room');
-    setRoomData(null);
-    setHumanAvailableBanner(null);
-    socket?.emit(
-      'matchmaking:join',
-      buildJoinPayload(targetTier, { soloMode: false, switchFromBot: true })
-    );
-  }
-
-  function handleTakeOverSession() {
-    socket?.emit('session:takeover');
-    setDuplicateSession(null);
-  }
-
-  function handleNavTabClick(tabId) {
-    if (isAdminRoute) navigate('/');
-    setActiveNavTab(tabId);
-    if (tabId === 'games' && roomData) {
-      setFocusGamesSignal((n) => n + 1);
-    }
-  }
-
-  // Public launch policy routes (accessible before auth for Google OAuth verification)
+  // Public legal routes
   if (location.pathname === '/privacy') {
     return <LegalPolicyPage policyKey="privacy" />;
   }
@@ -792,28 +823,22 @@ export default function App() {
   if (!serverReady && showWakingScreen) {
     const progressPct = Math.min(95, Math.max(12, Math.round((wakeElapsedSec / 30) * 100)));
     return (
-      <div className="min-h-screen flex items-center justify-center px-4">
-        <div className="w-full max-w-md glass-panel-strong p-8 text-center space-y-5 shadow-2xl">
-          <div className="mx-auto h-12 w-12 rounded-2xl bg-teal-500/15 border border-cyan-400/35 flex items-center justify-center text-cyan-300">
-            <Server className="w-6 h-6 animate-pulse" />
+      <div className="h-[100dvh] overflow-hidden bg-[#000000] flex items-center justify-center px-4">
+        <div className="w-full max-w-md amoled-panel p-6 text-center space-y-4">
+          <div className="mx-auto h-10 w-10 rounded-[6px] bg-[#000000] border border-[#1E1B29] flex items-center justify-center text-[#C084FC]">
+            <Server className="w-5 h-5" />
           </div>
-          <div className="space-y-1.5">
-            <h2 className="text-lg font-bold text-white">
-              Waking up Hello Circle server (~30s)...
+          <div className="space-y-1">
+            <h2 className="font-dot text-sm text-[#F4F4F5]">
+              WAKING SERVER ({wakeElapsedSec}S)
             </h2>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Establishing TLS, Google OAuth, and WebRTC signaling ({wakeElapsedSec}s elapsed).
-            </p>
+            <p className="text-xs text-[#8E8A9E]">Connecting to Hello Circle...</p>
           </div>
-          <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden">
+          <div className="w-full h-1.5 rounded-[2px] bg-[#1E1B29] overflow-hidden">
             <div
-              className="h-full bg-gradient-to-r from-teal-400 to-cyan-300 transition-all duration-700"
+              className="h-full bg-[#C084FC] transition-all duration-700"
               style={{ width: `${progressPct}%` }}
             />
-          </div>
-          <div className="flex items-center justify-center gap-2 text-[11px] text-slate-400">
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-300" />
-            <span>Connecting automatically once /health responds</span>
           </div>
         </div>
       </div>
@@ -822,14 +847,14 @@ export default function App() {
 
   if (hydrating) {
     return (
-      <div className="min-h-screen flex items-center justify-center text-slate-300 gap-2 text-sm">
-        <Loader2 className="w-5 h-5 animate-spin text-cyan-300" />
-        Restoring verified session...
+      <div className="h-[100dvh] overflow-hidden bg-[#000000] flex items-center justify-center text-[#8E8A9E] gap-2.5 text-xs font-tech">
+        <Loader2 className="w-4 h-4 animate-spin text-[#C084FC]" />
+        <span>RESTORING SESSION...</span>
       </div>
     );
   }
 
-  if (!token || !user) {
+  if (!token || !user || user.is_banned) {
     return (
       <AuthGate
         apiUrl={API_URL}
@@ -839,296 +864,167 @@ export default function App() {
         telegramAuthError={telegramAuthError}
         onRetryTelegramAuth={() => setTelegramAuthAttempt((n) => n + 1)}
         onOpenExternalBrowser={openExternalBrowser}
+        externalError={
+          user?.is_banned
+            ? 'Account restricted for violating community terms.'
+            : authError
+        }
       />
     );
   }
 
-  if (!user.onboarded || !user.policyAcceptedAt) {
+  const hasAcceptedPolicy = Boolean(
+    user.policy_accepted_at || user.policyAcceptedAt || readBoolPref(LS_POLICY_KEY, false)
+  );
+  safetyAuthorizedRef.current = hasAcceptedPolicy;
+
+  if (!hasAcceptedPolicy) {
     return (
       <OnboardingCards
         apiUrl={API_URL}
         token={token}
         user={user}
-        preselectedInterest={startParamInfo?.interest || ''}
         onCompleted={(updatedUser) => setUser(updatedUser)}
       />
     );
   }
 
+  const userIsAdmin = isAdminEmail(user.email);
   const isAdminRoute = location.pathname === '/admin';
-  const isActiveRoom = Boolean(
-    roomData && !isAdminRoute && !user.isUnderage && (activeNavTab === 'video' || activeNavTab === 'games')
-  );
-  const currentCountry =
-    matchPrefs.country ||
-    (user.country && user.country !== 'GLOBAL' ? user.country : detectDefaultCountry());
-  const currentLanguage = matchPrefs.language || user.language || 'en';
-  const displayedLatency = streamStats.latencyMs ?? apiLatencyMs;
+  const currentRoomMode = roomData?.mode || activeMode;
 
   return (
     <div
-      className={`text-slate-100 flex flex-col ${
-        isActiveRoom ? 'min-h-screen lg:h-screen lg:overflow-hidden' : 'min-h-screen'
+      className={`bg-[#000000] text-[#F4F4F5] flex flex-col ${
+        isAdminRoute ? 'min-h-[100dvh]' : 'h-[100dvh] overflow-hidden'
       }`}
     >
-      {/* TOP GLASS NAVIGATION HEADER */}
-      <header className="sticky top-0 z-40 shrink-0 border-b border-white/10 bg-[#0B0E14]/75 backdrop-blur-xl">
-        <div className="max-w-[1600px] mx-auto px-3 sm:px-5 h-16 flex items-center justify-between gap-3">
-          {/* LEFT: Hello Circle Gradient Ring Logo + Wordmark + Live Green Pulse Pill */}
-          <div className="flex items-center gap-3 min-w-0">
+      {/* FIXED 48px TOP BAR */}
+      <header className="h-12 shrink-0 border-b border-[#1E1B29] bg-[#000000] px-3 sm:px-4 flex items-center justify-between gap-2">
+        {/* Left: Brand + Live Online Badge */}
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            className="font-dot text-xs sm:text-sm text-[#F4F4F5] tracking-wider whitespace-nowrap"
+          >
+            HELLO CIRCLE
+          </button>
+
+          <span className="inline-flex items-center gap-1.5 rounded-[4px] bg-[#0C0B10] border border-[#1E1B29] px-2 py-0.5 font-tech text-[10px] text-[#F4F4F5] whitespace-nowrap">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#34D399]" />
+            <span>{presence?.onlineCount ?? 0} ONLINE</span>
+          </span>
+        </div>
+
+        {/* Center/Right: Segmented Switcher + Logout */}
+        <div className="flex items-center gap-2 shrink-0">
+          <nav
+            aria-label="Mode switcher"
+            className="flex items-center rounded-[4px] bg-[#0C0B10] border border-[#1E1B29] p-0.5"
+          >
             <button
               type="button"
-              onClick={() => handleNavTabClick('video')}
-              className="flex items-center gap-2.5 text-left"
+              onClick={() => handleSelectModeTab('normal')}
+              className={`rounded-[4px] px-2.5 py-1 font-dot text-[10px] sm:text-[11px] transition-snap ${
+                !isAdminRoute && activeMode === 'normal'
+                  ? 'bg-[rgba(192,132,252,0.14)] text-[#C084FC] border border-[#C084FC]'
+                  : 'text-[#8E8A9E] hover:text-[#F4F4F5] border border-transparent'
+              }`}
             >
-              <HelloCircleLogo />
-              <div className="hidden sm:block">
-                <div className="text-sm font-extrabold tracking-tight text-white leading-none">
-                  Hello Circle
-                </div>
-                <div className="text-[10px] text-cyan-300/80 font-medium mt-0.5">
-                  {user.isUnderage ? 'Youth Safe Space' : 'Theater Video & Chat'}
-                </div>
-              </div>
+              Normal Chat
             </button>
 
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/35 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 shrink-0">
-              <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>{presence?.onlineCount ?? 0} Online</span>
-            </div>
-          </div>
-
-          {/* CENTER: Segmented Pill Bar */}
-          {!user.isUnderage && (
-            <nav
-              aria-label="Primary navigation"
-              className="hidden md:flex items-center gap-1 rounded-full bg-white/[0.04] border border-white/10 p-1 backdrop-blur-md"
+            <button
+              type="button"
+              onClick={() => handleSelectModeTab('fling')}
+              className={`rounded-[4px] px-2.5 py-1 font-dot text-[10px] sm:text-[11px] transition-snap ${
+                !isAdminRoute && activeMode === 'fling'
+                  ? 'bg-[#A855F7]/20 text-[#D8B4FE] border border-[#A855F7]'
+                  : 'text-[#8E8A9E] hover:text-[#F4F4F5] border border-transparent'
+              }`}
             >
-              {[
-                { id: 'video', label: 'Live Video', icon: Video },
-                { id: 'games', label: 'Mini-Games', icon: Gamepad2 },
-                { id: 'safety', label: 'Safety Hub', icon: ShieldCheck },
-                { id: 'community', label: 'Community', icon: Users },
-              ].map((item) => {
-                const Icon = item.icon;
-                const active = !isAdminRoute && activeNavTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleNavTabClick(item.id)}
-                    className={`rounded-full px-3.5 py-1.5 text-xs font-semibold flex items-center gap-1.5 transition ${
-                      active
-                        ? 'bg-gradient-to-r from-teal-500/30 to-cyan-500/25 border border-cyan-400/45 text-white shadow-[0_0_16px_rgba(34,211,238,0.18)]'
-                        : 'text-slate-300 hover:text-white hover:bg-white/5 border border-transparent'
-                    }`}
-                  >
-                    <Icon className={`w-3.5 h-3.5 ${active ? 'text-cyan-300' : ''}`} />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
-          )}
+              Fling 18+
+            </button>
 
-          {/* RIGHT: Status & Profile Cluster */}
-          <div className="flex items-center gap-2 shrink-0">
-            {/* Live Stream Stats Pill */}
-            <div className="hidden xl:flex items-center gap-1.5 glass-pill rounded-full px-3 py-1 text-[11px] font-semibold text-slate-200">
-              <Radio className="w-3 h-3 text-cyan-300" />
-              <span>HD</span>
-              <span className="text-white/30">·</span>
-              <span className="text-teal-300">
-                {displayedLatency !== null ? `${displayedLatency}ms` : 'Low-Latency'}
-              </span>
-            </div>
-
-            {/* Verified Mod / Safe Shield Badge */}
-            <div
-              title="AI + Safety Moderator Protected"
-              className="hidden lg:flex items-center gap-1 rounded-full bg-teal-500/15 border border-teal-400/35 px-2.5 py-1 text-[11px] font-semibold text-teal-200"
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-teal-300" />
-              <span>{user.role === 'admin' ? 'Verified Mod' : 'Safe Verified'}</span>
-            </div>
-
-            {/* Verified Status + Karma Pill (Anonymous — no real name exposed) */}
-            <div className="hidden sm:flex items-center gap-2 glass-pill rounded-full px-3 py-1 text-xs">
-              <span className="h-2 w-2 rounded-full bg-emerald-400" />
-              <span className="font-semibold text-white">
-                {user.role === 'admin' ? 'Verified Mod' : 'Verified Member'}
-              </span>
-              <span
-                className="inline-flex items-center gap-0.5 text-[11px] text-rose-300 font-semibold pl-1 border-l border-white/10"
-                title="Good Vibes Karma"
-              >
-                <Heart className="w-3 h-3 fill-rose-400 text-rose-400" />
-                {user.karma ?? 0}
-              </span>
-            </div>
-
-            {/* Country Flag Selector */}
-            <select
-              aria-label="My country flag"
-              value={currentCountry}
-              onChange={(e) => handleUpdatePrefs({ country: e.target.value })}
-              className="glass-pill rounded-full px-2 py-1 text-xs text-white focus:outline-none focus:border-cyan-400 cursor-pointer"
-            >
-              {MY_COUNTRY_OPTIONS.map((c) => (
-                <option key={c.code} value={c.code} className="bg-[#121722] text-white">
-                  {c.flag} {c.code}
-                </option>
-              ))}
-            </select>
-
-            {/* UI Language Selector */}
-            <div className="glass-pill rounded-full px-2 py-1 flex items-center gap-1">
-              <Globe className="w-3 h-3 text-cyan-300 hidden sm:block" />
-              <select
-                aria-label="UI Language"
-                value={currentLanguage}
-                onChange={(e) => handleUpdatePrefs({ language: e.target.value })}
-                className="bg-transparent text-xs font-semibold text-slate-100 focus:outline-none cursor-pointer"
-              >
-                {SUPPORTED_LANGUAGES.map((l) => (
-                  <option key={l.code} value={l.code} className="bg-[#121722] text-white">
-                    {l.code.toUpperCase()}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {user.role === 'admin' && (
+            {userIsAdmin && (
               <button
                 type="button"
                 onClick={() => navigate(isAdminRoute ? '/' : '/admin')}
-                className="rounded-full border border-amber-400/40 bg-amber-500/15 hover:bg-amber-500/25 px-3 py-1.5 text-xs font-semibold text-amber-200 flex items-center gap-1.5 transition"
+                className={`rounded-[4px] px-2.5 py-1 font-dot text-[10px] sm:text-[11px] flex items-center gap-1 transition-snap ${
+                  isAdminRoute
+                    ? 'bg-[rgba(192,132,252,0.14)] text-[#C084FC] border border-[#C084FC]'
+                    : 'text-[#8E8A9E] hover:text-[#F4F4F5] border border-transparent'
+                }`}
               >
-                {isAdminRoute ? (
-                  <>
-                    <ArrowLeft className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Chat</span>
-                  </>
-                ) : (
-                  <>
-                    <Shield className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Admin</span>
-                  </>
-                )}
+                <Shield className="w-3 h-3" />
+                <span>Admin</span>
               </button>
             )}
+          </nav>
 
-            <button
-              type="button"
-              onClick={handleLogout}
-              title="Sign Out"
-              className="glass-pill hover:bg-white/10 rounded-full p-1.5 sm:px-3 sm:py-1.5 text-xs text-slate-300 flex items-center gap-1.5 transition"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">Sign Out</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleLogout}
+            title="Sign Out"
+            className="rounded-[4px] bg-[#0C0B10] border border-[#1E1B29] hover:border-[#F43F5E] hover:text-[#F43F5E] px-2.5 py-1.5 text-[11px] font-tech text-[#8E8A9E] flex items-center gap-1.5 transition-snap"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">EXIT</span>
+          </button>
         </div>
-
-        {/* Mobile Segmented Pill Bar */}
-        {!user.isUnderage && (
-          <div className="md:hidden px-3 pb-2 flex items-center gap-1 overflow-x-auto">
-            {[
-              { id: 'video', label: 'Live Video' },
-              { id: 'games', label: 'Mini-Games' },
-              { id: 'safety', label: 'Safety Hub' },
-              { id: 'community', label: 'Community' },
-            ].map((item) => {
-              const active = !isAdminRoute && activeNavTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleNavTabClick(item.id)}
-                  className={`rounded-full px-3 py-1 text-[11px] font-semibold shrink-0 transition ${
-                    active
-                      ? 'bg-cyan-500/25 border border-cyan-400/50 text-white'
-                      : 'bg-white/[0.04] border border-white/10 text-slate-300'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </div>
-        )}
       </header>
 
-      {(connectionError || matchError || moderationNotice || announcement || duplicateSession) && (
-        <div className="max-w-6xl mx-auto w-full px-4 pt-3 space-y-2 shrink-0">
-          {duplicateSession && (
-            <div className="rounded-2xl border border-amber-400/40 bg-amber-500/15 backdrop-blur-md px-4 py-3 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-3">
-              <span>
-                <strong>Active session detected in another tab.</strong>{' '}
-                Take over here to avoid duplicate matchmaking entries.
-              </span>
-              <button
-                type="button"
-                onClick={handleTakeOverSession}
-                className="rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold px-3.5 py-1.5"
-              >
-                Take Over Session
-              </button>
-            </div>
-          )}
-          {announcement && (
-            <div
-              className={`rounded-2xl border backdrop-blur-md px-4 py-2.5 text-xs flex items-center justify-between gap-3 ${
-                announcement.severity === 'urgent'
-                  ? 'border-rose-400/40 bg-rose-500/15 text-rose-100'
-                  : announcement.severity === 'warning'
-                    ? 'border-amber-400/40 bg-amber-500/15 text-amber-100'
-                    : 'border-cyan-400/40 bg-cyan-500/15 text-cyan-100'
-              }`}
-            >
-              <span className="flex items-center gap-2 font-medium">
-                <Megaphone className="w-4 h-4 shrink-0" />
-                {announcement.message}
-              </span>
-              <button
-                type="button"
-                onClick={() => setAnnouncement(null)}
-                className="font-semibold opacity-80 hover:opacity-100"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
+      {(connectionError || matchError || noticeBanner) && (
+        <div className="max-w-[1440px] mx-auto w-full px-3 sm:px-4 pt-2 space-y-1.5 shrink-0">
           {(connectionError || matchError) && (
-            <div className="rounded-2xl border border-rose-400/35 bg-rose-500/10 backdrop-blur-md px-4 py-2.5 text-xs text-rose-200">
-              {matchError || connectionError}
+            <div className="rounded-[4px] border border-[#F43F5E] bg-[#0C0B10] px-3 py-2 text-xs text-[#F43F5E] flex items-center justify-between gap-2">
+              <span className="flex items-center gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                {matchError || connectionError}
+              </span>
+              {matchError && (
+                <button
+                  type="button"
+                  onClick={() => setMatchError('')}
+                  className="text-[#8E8A9E] hover:text-[#F4F4F5]"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           )}
-          {moderationNotice && (
-            <div className="rounded-2xl border border-amber-400/40 bg-amber-500/15 backdrop-blur-md px-4 py-2.5 text-xs text-amber-100 flex items-center justify-between gap-3">
-              <span>{moderationNotice.text}</span>
+          {noticeBanner && (
+            <div className="rounded-[4px] border border-[#C084FC] bg-[#0C0B10] px-3 py-2 text-xs text-[#F4F4F5] flex items-center justify-between gap-2">
+              <span>{noticeBanner}</span>
               <button
                 type="button"
-                onClick={() => setModerationNotice(null)}
-                className="text-amber-200 hover:text-white font-semibold"
+                onClick={() => setNoticeBanner('')}
+                className="text-[#8E8A9E] hover:text-[#F4F4F5] font-tech text-[11px]"
               >
-                Dismiss
+                DISMISS
               </button>
             </div>
           )}
         </div>
       )}
 
-      <main className={isActiveRoom ? 'flex-1 min-h-0 flex flex-col' : 'flex-1'}>
+      <main className={isAdminRoute ? 'flex-1' : 'flex-1 min-h-0 flex flex-col overflow-hidden'}>
         <Routes>
           <Route
             path="/admin"
             element={
-              user.role === 'admin' ? (
-                <AdminDashboard apiUrl={API_URL} token={token} socket={socket} />
+              userIsAdmin ? (
+                <AdminDashboard
+                  apiUrl={API_URL}
+                  token={token}
+                  socket={socket}
+                  user={user}
+                  onNavigateToRoom={() => navigate('/')}
+                />
               ) : (
-                <div className="max-w-md mx-auto py-20 text-center text-sm text-slate-400">
-                  Admin role required to view the Trust &amp; Safety Console.
+                <div className="max-w-md mx-auto py-20 text-center font-tech text-xs text-[#8E8A9E]">
+                  UNAUTHORIZED // ADMIN ACCESS RESTRICTED
                 </div>
               )
             }
@@ -1136,150 +1032,63 @@ export default function App() {
           <Route
             path="*"
             element={
-              user.isUnderage ? (
-                <UnderageSupportQueue
+              roomData ? (
+                <TheaterWorkspace
                   apiUrl={API_URL}
                   token={token}
                   user={user}
                   socket={socket}
-                  connected={connected}
-                  presence={presence}
+                  roomData={roomData}
+                  mode={currentRoomMode}
+                  initialCamOn={currentRoomMode === 'fling' ? false : lobbyCamOn}
+                  initialMicOn={currentRoomMode === 'fling' ? false : lobbyMicOn}
+                  onLeave={handleLeaveRoom}
+                  onNextMatch={handleNextMatch}
+                  onModeChange={(nextMode) => {
+                    setActiveMode(nextMode);
+                    setRoomData((prev) => (prev ? { ...prev, mode: nextMode } : prev));
+                  }}
+                  onVerifyAge18={handleVerifyAge18}
+                  isTelegram={isTelegram}
+                  getRawMediaStream={getRawMediaStream}
+                  ensureRawMediaStream={acquireRawMediaStream}
+                  onReplaceRawMediaStream={handleReplaceRawMediaStream}
+                  onPublicMediaStateChange={handlePublicMediaStateChange}
+                  safetyAuthorized={safetyAuthorized}
+                  safetyAuthorizationRef={safetyAuthorizedRef}
+                  onObserverActiveChange={setObserverActive}
                 />
-              ) : activeNavTab === 'safety' ? (
-                <SafetyHubView user={user} />
-              ) : activeNavTab === 'community' ? (
-                <CommunityView
-                  user={user}
-                  presence={presence}
-                  onBackToLobby={() => setActiveNavTab('video')}
-                />
-              ) : activeNavTab === 'games' && !roomData ? (
-                <MiniGamesLobbyView
-                  connected={connected}
-                  onLaunchIcebreaker={(soloMode) =>
-                    handleSelectTier('icebreaker', { soloMode })
-                  }
-                />
-              ) : roomData ? (
-                roomData.roomType === 'icebreaker' ? (
-                  <ModeratedIcebreakerRoom
-                    apiUrl={API_URL}
-                    token={token}
-                    user={user}
-                    socket={socket}
-                    roomData={roomData}
-                    matchPrefs={matchPrefs}
-                    onUpdatePrefs={handleUpdatePrefs}
-                    humanAvailable={humanAvailableBanner}
-                    onSwitchToHuman={handleSwitchToHuman}
-                    onLeave={handleLeaveRoom}
-                    onNextMatch={handleNextMatch}
-                    focusGamesSignal={focusGamesSignal}
-                    autoReconnect={autoReconnect}
-                    onToggleAutoReconnect={setAutoReconnect}
-                    soundEnabled={soundEnabled}
-                    onToggleSound={setSoundEnabled}
-                    textOnlyMode={textOnlyMode}
-                    onToggleTextOnly={setTextOnlyMode}
-                    onStatsUpdate={setStreamStats}
-                    isTelegram={isTelegram}
-                    onOpenExternalBrowser={openExternalBrowser}
-                    onShareInvite={shareTelegramInvite}
-                    getRawMediaStream={() => rawMediaStreamRef.current}
-                    ensureRawMediaStream={acquireRawMediaStream}
-                    onReplaceRawMediaStream={handleReplaceRawMediaStream}
-                    onPublicMediaStateChange={handlePublicMediaStateChange}
-                    onUpgradeToOpen={() =>
-                      setRoomData((prev) => (prev ? { ...prev, roomType: 'open' } : prev))
-                    }
-                  />
-                ) : (
-                  <OpenChatRoom
-                    apiUrl={API_URL}
-                    token={token}
-                    user={user}
-                    socket={socket}
-                    roomData={roomData}
-                    matchPrefs={matchPrefs}
-                    onUpdatePrefs={handleUpdatePrefs}
-                    humanAvailable={humanAvailableBanner}
-                    onSwitchToHuman={handleSwitchToHuman}
-                    onLeave={handleLeaveRoom}
-                    onNextMatch={handleNextMatch}
-                    focusGamesSignal={focusGamesSignal}
-                    autoReconnect={autoReconnect}
-                    onToggleAutoReconnect={setAutoReconnect}
-                    soundEnabled={soundEnabled}
-                    onToggleSound={setSoundEnabled}
-                    textOnlyMode={textOnlyMode}
-                    onToggleTextOnly={setTextOnlyMode}
-                    onStatsUpdate={setStreamStats}
-                    isTelegram={isTelegram}
-                    onOpenExternalBrowser={openExternalBrowser}
-                    onShareInvite={shareTelegramInvite}
-                    getRawMediaStream={() => rawMediaStreamRef.current}
-                    ensureRawMediaStream={acquireRawMediaStream}
-                    onReplaceRawMediaStream={handleReplaceRawMediaStream}
-                    onPublicMediaStateChange={handlePublicMediaStateChange}
-                  />
-                )
-              ) : queueTier ? (
-                <div className="max-w-md mx-auto px-4 py-20 text-center space-y-5">
-                  <div className="glass-panel-strong p-8 space-y-5">
-                    <div className="mx-auto h-14 w-14 rounded-full border-2 border-cyan-400 border-t-transparent animate-spin" />
-                    <div>
-                      <h2 className="text-lg font-bold text-white">
-                        Matching in {queueTier === 'icebreaker' ? 'Icebreaker' : 'Live Video'} Queue
-                      </h2>
-                      <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-                        Filtering by your gender, country, language, and shared interests. Open a
-                        second tab to test live 1-on-1 matching!
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap justify-center gap-2.5">
-                      {queueTier === 'icebreaker' && (
-                        <button
-                          type="button"
-                          onClick={() => handleSelectTier('icebreaker', { soloMode: true })}
-                          className="glow-cyan-btn rounded-xl px-4 py-2 text-xs font-bold"
-                        >
-                          Try Guided Solo Mode
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={handleCancelQueue}
-                        className="glass-pill hover:bg-white/10 rounded-xl px-4 py-2 text-xs font-semibold text-slate-200"
-                      >
-                        Cancel Search
-                      </button>
-                    </div>
-                  </div>
-                </div>
               ) : (
                 <TierSelector
-                  user={user}
-                  presence={presence}
+                  activeMode={activeMode}
                   connected={connected}
-                  matchPrefs={matchPrefs}
-                  onUpdatePrefs={handleUpdatePrefs}
-                  onSelectTier={handleSelectTier}
-                  autoReconnect={autoReconnect}
-                  onToggleAutoReconnect={setAutoReconnect}
-                  soundEnabled={soundEnabled}
-                  onToggleSound={setSoundEnabled}
-                  textOnlyMode={textOnlyMode}
-                  onToggleTextOnly={setTextOnlyMode}
-                  isTelegram={isTelegram}
-                  startParamInfo={startParamInfo}
-                  onShareInvite={shareTelegramInvite}
-                  onOpenExternalBrowser={openExternalBrowser}
+                  presence={presence}
+                  onStartMatch={handleStartMatch}
+                  onCancelQueue={handleCancelQueue}
+                  isSearching={Boolean(queueMode)}
+                  lobbyMediaStream={lobbyMediaStream}
+                  lobbyCamOn={lobbyCamOn}
+                  lobbyMicOn={lobbyMicOn}
+                  onToggleLobbyCam={handleToggleLobbyCam}
+                  onToggleLobbyMic={handleToggleLobbyMic}
                 />
               )
             }
           />
         </Routes>
       </main>
+
+      <AgeConfirmModal
+        open={ageModalOpen}
+        busy={ageConfirmBusy}
+        error={ageConfirmError}
+        onClose={() => setAgeModalOpen(false)}
+        onConfirm={async () => {
+          await handleVerifyAge18();
+          setActiveMode('fling');
+          if (location.pathname === '/admin') navigate('/');
+        }}
+      />
     </div>
   );
 }
