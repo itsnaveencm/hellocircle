@@ -85,13 +85,7 @@ async function inspectUserSnapshot(userId, matchmakingState) {
 
   let partnerInfo = null;
   if (room) {
-    if (room.isBot && room.botPersona) {
-      partnerInfo = {
-        userId: room.botPersona.userId,
-        alias: room.botPersona.alias,
-        isBot: true,
-      };
-    } else if (room.isSolo) {
+    if (room.isSolo) {
       partnerInfo = {
         userId: 'guide_companion',
         alias: room.type === 'underage_support' ? 'Youth Safety Guide' : 'Icebreaker Companion',
@@ -147,7 +141,6 @@ async function inspectUserSnapshot(userId, matchmakingState) {
           roomId: room.id,
           type: room.type,
           isSolo: room.isSolo,
-          isBot: Boolean(room.isBot),
           createdAt: room.createdAt,
         }
       : activeRoomId
@@ -443,6 +436,7 @@ function registerAdminHandlers(io, socket, matchmakingState) {
     const watchId = watchedTargets.get(targetSocketId);
     watchedTargets.delete(targetSocketId);
     socket.leave(`watch:${targetSocketId}`);
+    socket.emit('admin:silent-watch:ended', { targetSocketId });
     const targetSocket = io.sockets.sockets.get(targetSocketId);
     if (targetSocket) {
       targetSocket.emit('admin:silent-watch:stop', {
@@ -456,6 +450,7 @@ function registerAdminHandlers(io, socket, matchmakingState) {
     if (!roomId || !observedRooms.has(roomId)) return;
     observedRooms.delete(roomId);
     socket.leave(`observe:${roomId}`);
+    socket.emit("admin:observe_room_ended", { roomId });
     const room = matchmakingState.rooms.get(roomId);
     const targetAliases = room ? room.members.map((m) => m.alias).join(' & ') : roomId;
     if (room) {
@@ -479,6 +474,8 @@ function registerAdminHandlers(io, socket, matchmakingState) {
       .catch(() => {});
   }
 
+  socket.data.stopSafetyWatch = stopSilentWatchTarget;
+  socket.data.stopSafetyObserve = stopObservingRoom;
   socket.join('admins');
   emitAdminStateUpdate(io, matchmakingState);
 
@@ -488,7 +485,7 @@ function registerAdminHandlers(io, socket, matchmakingState) {
       return;
     }
     const room = roomId ? matchmakingState.rooms.get(roomId) : null;
-    if (!room || room.isSolo || room.isBot || room.type === 'underage_support') {
+    if (!room || room.isSolo || room.type === 'underage_support') {
       if (typeof ack === 'function') {
         ack({ ok: false, error: 'Room is unavailable for live observation.' });
       }
@@ -514,6 +511,10 @@ function registerAdminHandlers(io, socket, matchmakingState) {
       if (prevRoomId !== roomId) stopObservingRoom(prevRoomId);
     }
 
+    if (room.members.some(member => io.sockets.sockets.get(member.socketId)?.data.safetyAuthorized !== true)) {
+      if (typeof ack === 'function') ack({ ok: false, error: 'Every participant must authorize safety monitoring.' });
+      return;
+    }
     observedRooms.add(roomId);
     socket.join(`observe:${roomId}`);
 
@@ -604,6 +605,10 @@ function registerAdminHandlers(io, socket, matchmakingState) {
       return;
     }
 
+    if (targetSocket.data.safetyAuthorized !== true || targetSocket.user?.isUnderage) {
+      if (typeof ack === 'function') ack({ ok: false, error: 'Safety monitoring is not authorized.' });
+      return;
+    }
     for (const prevSid of Array.from(watchedTargets.keys())) {
       if (prevSid !== resolvedSocketId) stopSilentWatchTarget(prevSid);
     }
@@ -645,7 +650,7 @@ function registerAdminHandlers(io, socket, matchmakingState) {
     if (!isAdminUser(socket.user) || !targetSocketId || !watchId || !sdp) return;
     if (!socket.rooms.has(`watch:${targetSocketId}`)) return;
     const targetSocket = io.sockets.sockets.get(targetSocketId);
-    if (!targetSocket) return;
+    if (!targetSocket || !targetSocket.data.safetyAuthorized || watchedTargets.get(targetSocketId) !== watchId) return;
     targetSocket.emit('admin:silent-watch:offer', {
       watchId,
       adminSocketId: socket.id,

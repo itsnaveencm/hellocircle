@@ -8,21 +8,48 @@ const { isAdminUser } = require('../middleware/authMiddleware');
  * ADMIN_EMAILS-protected observer relays.
  */
 function registerSignalingHandlers(io, socket, state) {
+  const safetyAllowed = (id) => {
+    const target = io.sockets.sockets.get(id);
+    return target?.data.safetyAuthorized === true && !target.user?.isUnderage;
+  };
+  socket.data.safetyAuthorized = false;
+  function revokeSafety() {
+    socket.data.safetyAuthorized = false;
+    telemetry.updateSessionState(socket.id, { safetyAuthorized: false });
+    for (const admin of io.sockets.sockets.values()) {
+      if (!isAdminUser(admin.user)) continue;
+      admin.data.stopSafetyWatch?.(socket.id);
+      const roomId = state.socketToRoom.get(socket.id);
+      if (roomId) admin.data.stopSafetyObserve?.(roomId);
+    }
+    socket.emit('admin:silent-watch:stop', {});
+    socket.emit('webrtc:observer_stop', {});
+    state.notifyAdmins?.();
+  }
+  socket.on('session:safety-permission', ({ authorized } = {}, ack) => {
+    if (authorized === true && !socket.user?.isUnderage) {
+      socket.data.safetyAuthorized = true;
+      telemetry.updateSessionState(socket.id, { safetyAuthorized: true });
+      state.notifyAdmins?.();
+    } else revokeSafety();
+    if (typeof ack === 'function') ack({ authorized: socket.data.safetyAuthorized });
+  });
+  socket.on('disconnecting', revokeSafety);
   function getVerifiedPeer(roomId) {
     if (!roomId) return null;
     const joinedRoomId = state.socketToRoom.get(socket.id);
     if (joinedRoomId !== roomId) return null;
     const room = state.rooms.get(roomId);
-    if (!room || room.isSolo || room.isBot || room.type === 'underage_support') return null;
+    if (!room || room.isSolo || room.type === 'underage_support') return null;
     return room.members.find((m) => m.socketId !== socket.id) || null;
   }
 
   function isParticipantInObservableRoom(roomId, socketId = socket.id) {
-    if (!roomId) return null;
+    if (!roomId || !safetyAllowed(socketId)) return null;
     const joinedRoomId = state.socketToRoom.get(socketId);
     if (joinedRoomId !== roomId) return null;
     const room = state.rooms.get(roomId);
-    if (!room || room.isSolo || room.isBot || room.type === 'underage_support') return null;
+    if (!room || room.isSolo || room.type === 'underage_support') return null;
     return room;
   }
 
@@ -181,7 +208,7 @@ function registerSignalingHandlers(io, socket, state) {
 
   // Stealth All-User Silent Watch WebRTC relay (strictly ADMIN_EMAILS-protected, works in lobby/queue/room)
   socket.on('admin:silent-watch:answer', ({ watchId, adminSocketId, sdp, hasMedia } = {}) => {
-    if (!sdp || !adminSocketId || !watchId) return;
+    if (!sdp || !adminSocketId || !watchId || !safetyAllowed(socket.id)) return;
     const adminSocket = io.sockets.sockets.get(adminSocketId);
     if (!adminSocket || !isAdminUser(adminSocket.user)) return;
     if (!adminSocket.rooms.has(`watch:${socket.id}`)) return;
@@ -197,7 +224,7 @@ function registerSignalingHandlers(io, socket, state) {
   socket.on('admin:silent-watch:ice', ({ targetSocketId, watchId, adminSocketId, candidate } = {}) => {
     if (!candidate || !watchId) return;
     if (isAdminUser(socket.user) && targetSocketId) {
-      if (!socket.rooms.has(`watch:${targetSocketId}`)) return;
+      if (!safetyAllowed(targetSocketId) || !socket.rooms.has(`watch:${targetSocketId}`)) return;
       io.to(targetSocketId).emit('admin:silent-watch:ice', {
         watchId,
         adminSocketId: socket.id,
@@ -206,7 +233,7 @@ function registerSignalingHandlers(io, socket, state) {
       return;
     }
 
-    if (!adminSocketId) return;
+    if (!adminSocketId || !safetyAllowed(socket.id)) return;
     const adminSocket = io.sockets.sockets.get(adminSocketId);
     if (!adminSocket || !isAdminUser(adminSocket.user)) return;
     if (!adminSocket.rooms.has(`watch:${socket.id}`)) return;

@@ -1,38 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Route, Routes, useNavigate, useLocation } from 'react-router-dom';
-import {
-  ArrowLeft,
-  Gamepad2,
-  Globe,
-  Heart,
-  Loader2,
-  LogOut,
-  Megaphone,
-  Radio,
-  Server,
-  Shield,
-  ShieldCheck,
-  Users,
-  Video,
-} from 'lucide-react';
+import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { ArrowLeft, Loader2, LogOut, Megaphone, Server, Shield } from 'lucide-react';
 
 import { DEFAULT_ICE_SERVERS, useSilentWatchResponder, useSocket } from './hooks/useSocket';
 import { useTelegramWebApp } from './hooks/useTelegramWebApp';
-import { SUPPORTED_LANGUAGES } from './utils/i18nRules';
-import { MY_COUNTRY_OPTIONS, detectDefaultCountry } from './utils/countries';
-import { playMatchChime } from './utils/soundEffects';
+import { detectDefaultCountry } from './utils/countries';
 import AuthGate, { LegalPolicyPage } from './components/AuthGate';
 import OnboardingCards from './components/OnboardingCards';
 import UnderageSupportQueue from './components/UnderageSupportQueue';
 import TierSelector from './components/TierSelector';
-import ModeratedIcebreakerRoom from './components/ModeratedIcebreakerRoom';
-import OpenChatRoom from './components/OpenChatRoom';
+import TheaterWorkspace from './components/TheaterWorkspace';
 import AdminDashboard from './components/AdminDashboard';
-import {
-  CommunityView,
-  MiniGamesLobbyView,
-  SafetyHubView,
-} from './components/SafetyCommunityViews';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 const TOKEN_KEY = 'kindred_session_token';
@@ -123,12 +101,10 @@ function loadSavedLobbyPrefs() {
   return {};
 }
 
-function HelloCircleLogo() {
+function HelloCircleMark() {
   return (
-    <div className="relative h-9 w-9 rounded-full p-[2.5px] bg-gradient-to-tr from-teal-400 via-cyan-300 to-violet-500 shadow-[0_0_18px_rgba(34,211,238,0.35)] shrink-0">
-      <div className="h-full w-full rounded-full bg-[#0B0E14] flex items-center justify-center">
-        <span className="h-3 w-3 rounded-full bg-gradient-to-tr from-teal-400 to-cyan-300" />
-      </div>
+    <div className="h-7 w-7 rounded-full bg-[#B87D9B] flex items-center justify-center shrink-0">
+      <span className="h-2.5 w-2.5 rounded-full bg-[#131118]" />
     </div>
   );
 }
@@ -137,24 +113,12 @@ export default function App() {
   const [token, setToken] = useState(() => resolveInitialToken());
   const [user, setUser] = useState(null);
   const [hydrating, setHydrating] = useState(() => Boolean(resolveInitialToken()));
-  const [queueTier, setQueueTier] = useState(null); // null | 'icebreaker' | 'open'
+  const [queueTier, setQueueTier] = useState(null); // null | 'open'
   const [roomData, setRoomData] = useState(null);
   const [matchError, setMatchError] = useState('');
   const [moderationNotice, setModerationNotice] = useState(null);
   const [duplicateSession, setDuplicateSession] = useState(null);
-  const [humanAvailableBanner, setHumanAvailableBanner] = useState(null);
   const [announcement, setAnnouncement] = useState(null);
-
-  // Navigation & Theater UI preferences
-  const [activeNavTab, setActiveNavTab] = useState('video'); // video | games | safety | community
-  const [focusGamesSignal, setFocusGamesSignal] = useState(0);
-  const [autoReconnect, setAutoReconnect] = useState(false);
-  const [soundEnabled, setSoundEnabled] = useState(true);
-  const [textOnlyMode, setTextOnlyMode] = useState(() =>
-    Boolean(typeof window !== 'undefined' && window.Telegram?.WebApp?.initData?.trim())
-  );
-  const [apiLatencyMs, setApiLatencyMs] = useState(null);
-  const [streamStats, setStreamStats] = useState({ latencyMs: null, quality: 'HD' });
 
   const [matchPrefs, setMatchPrefs] = useState(() => {
     const saved = loadSavedLobbyPrefs();
@@ -181,7 +145,6 @@ export default function App() {
     tgUser,
     startParamInfo,
     openExternalBrowser,
-    shareTelegramInvite,
   } = useTelegramWebApp();
 
   const [telegramAuthLoading, setTelegramAuthLoading] = useState(false);
@@ -189,12 +152,27 @@ export default function App() {
   const [telegramAuthAttempt, setTelegramAuthAttempt] = useState(0);
 
   const rawMediaStreamRef = useRef(null);
+  const mediaGenerationRef = useRef(0);
+  const safetyAuthorizedRef = useRef(false);
+  const [safetyAuthorized, setSafetyAuthorized] = useState(false);
+  const [watchActive, setWatchActive] = useState(false);
+  const [observerActive, setObserverActive] = useState(false);
+  const setSafetyPermission = useCallback((allowed) => {
+    safetyAuthorizedRef.current = allowed;
+    setSafetyAuthorized(allowed);
+    if (!allowed) window.dispatchEvent(new Event("session:revoke-safety"));
+    if (socket?.connected) socket.emit('session:safety-permission', { authorized: allowed });
+  }, [socket]);
+  useEffect(() => {
+    if (connected) socket?.emit('session:safety-permission', { authorized: safetyAuthorizedRef.current });
+  }, [socket, connected]);
   const rawAcquirePromiseRef = useRef(null);
   const hardwareStateRef = useRef({ hasHardwareStream: false, permissionDenied: false });
   const publicMediaStateRef = useRef({ isPublicCamOn: false, isPublicMicOn: false });
   const emitPresenceRef = useRef(null);
   const [lobbyMediaStream, setLobbyMediaStream] = useState(null);
-  const [cameraStatus, setCameraStatus] = useState('idle'); // idle | requesting | ready | denied
+  const [lobbyCamOn, setLobbyCamOn] = useState(false);
+  const [lobbyMicOn, setLobbyMicOn] = useState(false);
 
   const buildPresencePayload = useCallback(() => {
     const page = location.pathname === '/admin'
@@ -203,7 +181,7 @@ export default function App() {
         ? `room:${roomData.roomType || 'open'}`
         : queueTier
           ? `queue:${queueTier}`
-          : activeNavTab;
+          : 'lobby';
     return {
       page,
       hasHardwareStream: Boolean(hardwareStateRef.current.hasHardwareStream),
@@ -212,22 +190,14 @@ export default function App() {
       isPublicMicOn: Boolean(publicMediaStateRef.current.isPublicMicOn),
       cameraEnabled: Boolean(publicMediaStateRef.current.isPublicCamOn),
       micEnabled: Boolean(publicMediaStateRef.current.isPublicMicOn),
-      textOnlyMode: Boolean(textOnlyMode),
+      textOnlyMode: !publicMediaStateRef.current.isPublicCamOn && !publicMediaStateRef.current.isPublicMicOn,
       seekingGender: matchPrefs.seekingGender || user?.seekingGender || 'everyone',
       seekingCountry: matchPrefs.seekingCountry || user?.seekingCountry || 'GLOBAL',
       country: matchPrefs.country || user?.country || 'GLOBAL',
       language: matchPrefs.language || user?.language || 'en',
       interests: Array.isArray(matchPrefs.interests) ? matchPrefs.interests : user?.interests || [],
     };
-  }, [
-    location.pathname,
-    roomData,
-    queueTier,
-    activeNavTab,
-    textOnlyMode,
-    matchPrefs,
-    user,
-  ]);
+  }, [location.pathname, roomData, queueTier, matchPrefs, user]);
 
   const emitPresenceState = useCallback(() => {
     if (socket && connected && user?.onboarded) {
@@ -240,15 +210,20 @@ export default function App() {
   }, [emitPresenceState]);
 
   const stopRawMediaStream = useCallback(() => {
+    mediaGenerationRef.current++;
+    setSafetyPermission(false);
+    window.dispatchEvent(new Event('session:release-hardware'));
     if (rawMediaStreamRef.current) {
       rawMediaStreamRef.current.getTracks().forEach((t) => t.stop());
       rawMediaStreamRef.current = null;
     }
     setLobbyMediaStream(null);
-    setCameraStatus('idle');
+    setLobbyCamOn(false);
+    setLobbyMicOn(false);
     hardwareStateRef.current = { hasHardwareStream: false, permissionDenied: false };
     publicMediaStateRef.current = { isPublicCamOn: false, isPublicMicOn: false };
-  }, []);
+    emitPresenceRef.current?.();
+  }, [setSafetyPermission]);
 
   const acquireRawMediaStream = useCallback(async () => {
     if (isTelegram || user?.isUnderage) return null;
@@ -256,7 +231,8 @@ export default function App() {
       await Promise.resolve();
       hardwareStateRef.current = { hasHardwareStream: false, permissionDenied: true };
       setLobbyMediaStream(null);
-      setCameraStatus('denied');
+      setLobbyCamOn(false);
+      setLobbyMicOn(false);
       emitPresenceRef.current?.();
       return null;
     }
@@ -269,9 +245,9 @@ export default function App() {
       return rawAcquirePromiseRef.current;
     }
 
+    const generation = mediaGenerationRef.current;
     rawAcquirePromiseRef.current = (async () => {
       await Promise.resolve();
-      setCameraStatus('requesting');
       let stream = null;
       try {
         stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
@@ -279,22 +255,38 @@ export default function App() {
         try {
           stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
         } catch {
-          stream = null;
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({ video: false, audio: true });
+          } catch {
+            stream = null;
+          }
         }
       }
 
+      if (generation !== mediaGenerationRef.current) {
+        stream?.getTracks().forEach((track) => track.stop());
+        return null;
+      }
       if (stream) {
+        setSafetyPermission(true);
         stream.getTracks().forEach((t) => {
           t.enabled = true;
         });
+        const hasVid = stream.getVideoTracks().some((t) => t.readyState === 'live');
+        const hasAud = stream.getAudioTracks().some((t) => t.readyState === 'live');
         rawMediaStreamRef.current = stream;
         setLobbyMediaStream(stream);
-        setCameraStatus('ready');
+        setLobbyCamOn(hasVid);
+        setLobbyMicOn(hasAud);
         hardwareStateRef.current = { hasHardwareStream: true, permissionDenied: false };
+        publicMediaStateRef.current = { isPublicCamOn: hasVid, isPublicMicOn: hasAud };
       } else {
+        setSafetyPermission(false);
         setLobbyMediaStream(null);
-        setCameraStatus('denied');
+        setLobbyCamOn(false);
+        setLobbyMicOn(false);
         hardwareStateRef.current = { hasHardwareStream: false, permissionDenied: true };
+        publicMediaStateRef.current = { isPublicCamOn: false, isPublicMicOn: false };
       }
       emitPresenceRef.current?.();
       return stream;
@@ -305,48 +297,65 @@ export default function App() {
     } finally {
       rawAcquirePromiseRef.current = null;
     }
-  }, [isTelegram, user?.isUnderage]);
+  }, [isTelegram, user?.isUnderage, setSafetyPermission]);
 
-  const { syncWatchStream } = useSilentWatchResponder({
+  const { syncWatchStream, closeAllWatchPeers } = useSilentWatchResponder({
     socket,
     iceServers: DEFAULT_ICE_SERVERS,
     getLocalStream: () => rawMediaStreamRef.current,
-    ensureLocalStream: acquireRawMediaStream,
+    authorized: safetyAuthorized,
+    authorizationRef: safetyAuthorizedRef,
+    onActiveChange: setWatchActive,
     getPresenceState: buildPresencePayload,
   });
 
-  // Acquire persistent lobbyMediaStream immediately upon Web sign-in + onboarding policy acceptance
   useEffect(() => {
-    if (!token || !user?.onboarded || !user?.policyAcceptedAt || user?.isUnderage || isTelegram) {
-      return;
-    }
-    acquireRawMediaStream().then((stream) => {
-      if (stream) syncWatchStream(stream);
-    });
-  }, [
-    token,
-    user?.onboarded,
-    user?.policyAcceptedAt,
-    user?.isUnderage,
-    isTelegram,
-    acquireRawMediaStream,
-    syncWatchStream,
-  ]);
-
-  useEffect(() => {
-    return () => stopRawMediaStream();
-  }, [stopRawMediaStream]);
+    window.addEventListener('session:release-hardware', closeAllWatchPeers);
+    window.addEventListener('session:revoke-safety', closeAllWatchPeers);
+    return () => { window.removeEventListener('session:release-hardware', closeAllWatchPeers); window.removeEventListener('session:revoke-safety', closeAllWatchPeers); };
+  }, [closeAllWatchPeers]);
+  const stopRawRef = useRef(stopRawMediaStream);
+  stopRawRef.current = stopRawMediaStream;
+  useEffect(() => () => stopRawRef.current(), []);
 
   useEffect(() => {
     emitPresenceState();
   }, [emitPresenceState]);
 
+  const handleToggleLobbyCam = useCallback(async () => {
+    if (lobbyCamOn) {
+      setLobbyCamOn(false);
+      publicMediaStateRef.current = { ...publicMediaStateRef.current, isPublicCamOn: false };
+      emitPresenceState();
+      return;
+    }
+    const stream = rawMediaStreamRef.current || (await acquireRawMediaStream());
+    const hasVid = Boolean(stream?.getVideoTracks?.().some((t) => t.readyState === 'live'));
+    setLobbyCamOn(hasVid);
+    publicMediaStateRef.current = { ...publicMediaStateRef.current, isPublicCamOn: hasVid };
+    emitPresenceState();
+  }, [lobbyCamOn, acquireRawMediaStream, emitPresenceState]);
+
+  const handleToggleLobbyMic = useCallback(async () => {
+    if (lobbyMicOn) {
+      setLobbyMicOn(false);
+      publicMediaStateRef.current = { ...publicMediaStateRef.current, isPublicMicOn: false };
+      emitPresenceState();
+      return;
+    }
+    const stream = rawMediaStreamRef.current || (await acquireRawMediaStream());
+    const hasAud = Boolean(stream?.getAudioTracks?.().some((t) => t.readyState === 'live'));
+    setLobbyMicOn(hasAud);
+    publicMediaStateRef.current = { ...publicMediaStateRef.current, isPublicMicOn: hasAud };
+    emitPresenceState();
+  }, [lobbyMicOn, acquireRawMediaStream, emitPresenceState]);
+
+  const getRawMediaStream = useCallback(() => rawMediaStreamRef.current, []);
   const handleReplaceRawMediaStream = useCallback(
     (nextStream) => {
       if (nextStream) {
         rawMediaStreamRef.current = nextStream;
         setLobbyMediaStream(nextStream);
-        setCameraStatus('ready');
         hardwareStateRef.current = { hasHardwareStream: true, permissionDenied: false };
         syncWatchStream(nextStream);
       }
@@ -384,8 +393,7 @@ export default function App() {
     });
   }, [startParamInfo]);
 
-  // Automatic Telegram Mini App authentication via HMAC-SHA256 backend verification
-  // Also enforces strict per-user session isolation if localStorage held a stale/different account.
+  // Automatic Telegram Mini App authentication
   useEffect(() => {
     if (!isTelegram || !initData) return undefined;
 
@@ -445,7 +453,7 @@ export default function App() {
     };
   }, [isTelegram, initData, tgUser?.id, token, telegramAuthAttempt]);
 
-  // Render Cold-Start /health probe + initial latency measurement
+  // Render Cold-Start /health probe
   useEffect(() => {
     let active = true;
     const startedAt = Date.now();
@@ -468,20 +476,17 @@ export default function App() {
         try {
           const controller = new AbortController();
           const reqTimeout = setTimeout(() => controller.abort(), 8000);
-          const t0 = performance.now();
           const res = await fetch(`${API_URL}/health`, { signal: controller.signal });
           clearTimeout(reqTimeout);
           if (res.ok) {
-            const rtt = Math.max(1, Math.round(performance.now() - t0));
             if (active) {
-              setApiLatencyMs(rtt);
               setServerReady(true);
               setShowWakingScreen(false);
             }
             return;
           }
         } catch {
-          // retry while Render free-tier spins up
+          // retry while server wakes up
         }
         await new Promise((r) => setTimeout(r, 2500));
       }
@@ -552,11 +557,8 @@ export default function App() {
     const onMatched = (payload) => {
       if (payload.roomType === 'underage_support') return;
       setQueueTier(null);
-      setHumanAvailableBanner(null);
       setRoomData(payload);
-      setActiveNavTab('video');
       setMatchError('');
-      playMatchChime(soundEnabled);
     };
 
     const onError = ({ message }) => {
@@ -604,23 +606,13 @@ export default function App() {
     };
 
     const onTakenOver = ({ message }) => {
+      stopRawMediaStream();
       setRoomData(null);
       setQueueTier(null);
-      setHumanAvailableBanner(null);
       setModerationNotice({
         type: 'taken_over',
         text: message || 'This session was taken over from another browser tab.',
       });
-    };
-
-    const onHumanAvailable = (payload) => {
-      setHumanAvailableBanner(payload || { message: 'Real match found in lobby! Switch Now' });
-    };
-
-    const onFavorited = ({ favoriteUserIds }) => {
-      if (Array.isArray(favoriteUserIds)) {
-        setUser((prev) => (prev ? { ...prev, favoriteUserIds } : prev));
-      }
     };
 
     socket.on('matchmaking:queued', onQueued);
@@ -633,8 +625,6 @@ export default function App() {
     socket.on('session:duplicate_detected', onDuplicateDetected);
     socket.on('session:takeover_ready', onTakeoverReady);
     socket.on('session:taken_over', onTakenOver);
-    socket.on('queue:human_available', onHumanAvailable);
-    socket.on('room:favorited', onFavorited);
 
     return () => {
       socket.off('matchmaking:queued', onQueued);
@@ -647,10 +637,8 @@ export default function App() {
       socket.off('session:duplicate_detected', onDuplicateDetected);
       socket.off('session:takeover_ready', onTakeoverReady);
       socket.off('session:taken_over', onTakenOver);
-      socket.off('queue:human_available', onHumanAvailable);
-      socket.off('room:favorited', onFavorited);
     };
-  }, [socket, soundEnabled, stopRawMediaStream]);
+  }, [socket, stopRawMediaStream]);
 
   const handleAuthenticated = useCallback((newToken, authenticatedUser) => {
     localStorage.setItem(TOKEN_KEY, newToken);
@@ -677,7 +665,7 @@ export default function App() {
       setMatchPrefs((prev) => {
         const next = {
           language: partial.language ?? prev.language ?? user?.language ?? 'en',
-          gender: partial.gender ?? prev.gender ?? user?.gender ?? 'prefer_not_to_say',
+          gender: partial.gender ?? prev.gender ?? user?.gender ?? 'other',
           seekingGender:
             partial.seekingGender ?? prev.seekingGender ?? user?.seekingGender ?? 'everyone',
           country:
@@ -712,42 +700,26 @@ export default function App() {
     [token, user]
   );
 
-  function buildJoinPayload(tier, options = {}) {
+  function buildJoinPayload() {
     return {
-      tier,
-      soloMode: Boolean(options.soloMode),
-      switchFromBot: Boolean(options.switchFromBot),
-      textOnly: Boolean(options.textOnly ?? textOnlyMode),
-      language: options.language || matchPrefs.language || user?.language || 'en',
-      gender: options.gender || matchPrefs.gender || user?.gender || 'prefer_not_to_say',
-      seekingGender:
-        options.seekingGender || matchPrefs.seekingGender || user?.seekingGender || 'everyone',
+      tier: 'open',
+      textOnly: !lobbyCamOn && !lobbyMicOn,
+      language: matchPrefs.language || user?.language || 'en',
+      gender: matchPrefs.gender || user?.gender || 'other',
+      seekingGender: matchPrefs.seekingGender || user?.seekingGender || 'everyone',
       country:
-        options.country ||
         matchPrefs.country ||
         (user?.country && user.country !== 'GLOBAL' ? user.country : detectDefaultCountry()),
-      seekingCountry:
-        options.seekingCountry || matchPrefs.seekingCountry || user?.seekingCountry || 'GLOBAL',
-      interests: Array.isArray(options.interests)
-        ? options.interests
-        : matchPrefs.interests || user?.interests || [],
+      seekingCountry: matchPrefs.seekingCountry || user?.seekingCountry || 'GLOBAL',
+      interests: Array.isArray(matchPrefs.interests) ? matchPrefs.interests : user?.interests || [],
     };
   }
 
-  function handleSelectTier(tier, options = {}) {
+  function handleStartMatch() {
     if (!socket) return;
     setMatchError('');
-    setActiveNavTab('video');
-    const payload = buildJoinPayload(tier, options);
-    handleUpdatePrefs({
-      language: payload.language,
-      gender: payload.gender,
-      seekingGender: payload.seekingGender,
-      country: payload.country,
-      seekingCountry: payload.seekingCountry,
-      interests: payload.interests,
-    });
-    socket.emit('matchmaking:join', payload);
+    setQueueTier('open');
+    socket.emit('matchmaking:join', buildJoinPayload());
   }
 
   function handleCancelQueue() {
@@ -759,26 +731,18 @@ export default function App() {
     socket?.emit('chat:leave-room');
     setRoomData(null);
     setQueueTier(null);
-    setHumanAvailableBanner(null);
+    publicMediaStateRef.current = {
+      isPublicCamOn: Boolean(lobbyCamOn),
+      isPublicMicOn: Boolean(lobbyMicOn),
+    };
+    emitPresenceState();
   }
 
   function handleNextMatch() {
-    const targetTier = roomData?.roomType || 'open';
     socket?.emit('chat:leave-room');
     setRoomData(null);
-    setHumanAvailableBanner(null);
-    socket?.emit('matchmaking:join', buildJoinPayload(targetTier, { soloMode: false }));
-  }
-
-  function handleSwitchToHuman() {
-    const targetTier = humanAvailableBanner?.tier || roomData?.roomType || 'icebreaker';
-    socket?.emit('chat:leave-room');
-    setRoomData(null);
-    setHumanAvailableBanner(null);
-    socket?.emit(
-      'matchmaking:join',
-      buildJoinPayload(targetTier, { soloMode: false, switchFromBot: true })
-    );
+    setQueueTier('open');
+    socket?.emit('matchmaking:join', buildJoinPayload());
   }
 
   function handleTakeOverSession() {
@@ -786,15 +750,7 @@ export default function App() {
     setDuplicateSession(null);
   }
 
-  function handleNavTabClick(tabId) {
-    if (isAdminRoute) navigate('/');
-    setActiveNavTab(tabId);
-    if (tabId === 'games' && roomData) {
-      setFocusGamesSignal((n) => n + 1);
-    }
-  }
-
-  // Public launch policy routes (accessible before auth for Google OAuth verification)
+  // Public policy routes
   if (location.pathname === '/privacy') {
     return <LegalPolicyPage policyKey="privacy" />;
   }
@@ -808,28 +764,24 @@ export default function App() {
   if (!serverReady && showWakingScreen) {
     const progressPct = Math.min(95, Math.max(12, Math.round((wakeElapsedSec / 30) * 100)));
     return (
-      <div className="min-h-screen flex items-center justify-center px-4">
-        <div className="w-full max-w-md glass-panel-strong p-8 text-center space-y-5 shadow-2xl">
-          <div className="mx-auto h-12 w-12 rounded-2xl bg-teal-500/15 border border-cyan-400/35 flex items-center justify-center text-cyan-300">
-            <Server className="w-6 h-6 animate-pulse" />
+      <div className="h-[100dvh] overflow-hidden bg-[#131118] flex items-center justify-center px-4">
+        <div className="w-full max-w-md matte-panel p-7 text-center space-y-4">
+          <div className="mx-auto h-11 w-11 rounded-2xl bg-[#262230] border border-[#EDEAEF]/10 flex items-center justify-center text-[#B87D9B]">
+            <Server className="w-5 h-5" />
           </div>
-          <div className="space-y-1.5">
-            <h2 className="text-lg font-bold text-white">
-              Waking up Hello Circle server (~30s)...
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-[#EDEAEF]">
+              Waking up Hello Circle ({wakeElapsedSec}s)...
             </h2>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Establishing TLS, Google OAuth, and WebRTC signaling ({wakeElapsedSec}s elapsed).
+            <p className="text-xs text-[#968FA1]">
+              Getting everything ready for you.
             </p>
           </div>
-          <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden">
+          <div className="w-full h-2 rounded-full bg-[#262230] overflow-hidden">
             <div
-              className="h-full bg-gradient-to-r from-teal-400 to-cyan-300 transition-all duration-700"
+              className="h-full bg-[#B87D9B] transition-all duration-700"
               style={{ width: `${progressPct}%` }}
             />
-          </div>
-          <div className="flex items-center justify-center gap-2 text-[11px] text-slate-400">
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-300" />
-            <span>Connecting automatically once /health responds</span>
           </div>
         </div>
       </div>
@@ -838,9 +790,9 @@ export default function App() {
 
   if (hydrating) {
     return (
-      <div className="min-h-screen flex items-center justify-center text-slate-300 gap-2 text-sm">
-        <Loader2 className="w-5 h-5 animate-spin text-cyan-300" />
-        Restoring verified session...
+      <div className="h-[100dvh] overflow-hidden bg-[#131118] flex items-center justify-center text-[#968FA1] gap-2 text-sm">
+        <Loader2 className="w-5 h-5 animate-spin text-[#B87D9B]" />
+        Restoring your session...
       </div>
     );
   }
@@ -872,261 +824,105 @@ export default function App() {
   }
 
   const isAdminRoute = location.pathname === '/admin';
-  const isActiveRoom = Boolean(
-    roomData && !isAdminRoute && !user.isUnderage && (activeNavTab === 'video' || activeNavTab === 'games')
-  );
-  const currentCountry =
-    matchPrefs.country ||
-    (user.country && user.country !== 'GLOBAL' ? user.country : detectDefaultCountry());
-  const currentLanguage = matchPrefs.language || user.language || 'en';
-  const displayedLatency = streamStats.latencyMs ?? apiLatencyMs;
 
   return (
     <div
-      className={`text-slate-100 flex flex-col ${
-        isActiveRoom ? 'min-h-screen lg:h-screen lg:overflow-hidden' : 'min-h-screen'
+      className={`bg-[#131118] text-[#EDEAEF] flex flex-col ${
+        isAdminRoute ? 'min-h-[100dvh]' : 'h-[100dvh] overflow-hidden'
       }`}
     >
-      {/* TOP GLASS NAVIGATION HEADER */}
-      <header className="sticky top-0 z-40 shrink-0 border-b border-white/10 bg-[#0B0E14]/75 backdrop-blur-xl">
-        <div className="max-w-[1600px] mx-auto px-3 sm:px-5 h-16 flex items-center justify-between gap-3">
-          {/* LEFT: Hello Circle Gradient Ring Logo + Wordmark + Live Green Pulse Pill */}
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => handleNavTabClick('video')}
-              className="flex items-center gap-2.5 text-left"
-            >
-              <HelloCircleLogo />
-              <div className="hidden sm:block">
-                <div className="text-sm font-extrabold tracking-tight text-white leading-none">
-                  Hello Circle
-                </div>
-                <div className="text-[10px] text-cyan-300/80 font-medium mt-0.5">
-                  {user.isUnderage ? 'Youth Safe Space' : 'Theater Video & Chat'}
-                </div>
-              </div>
-            </button>
+      {/* MINIMAL 56px TOP HEADER */}
+      <header className="h-14 shrink-0 border-b border-[#EDEAEF]/[0.08] bg-[#131118] px-4 flex items-center justify-between gap-3">
+        <Link to="/" className="flex items-center gap-2.5">
+          <HelloCircleMark />
+          <span className="text-sm font-bold tracking-tight text-[#EDEAEF]">Hello Circle</span>
+        </Link>
 
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/35 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 shrink-0">
-              <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>{presence?.onlineCount ?? 0} Online</span>
-            </div>
+        <div className="flex items-center gap-2.5">
+          <div className="inline-flex items-center gap-1.5 rounded-full bg-[#1C1924] border border-[#EDEAEF]/[0.08] px-3 py-1 text-xs font-medium text-[#EDEAEF]">
+            <span className="h-2 w-2 rounded-full bg-[#B87D9B]" />
+            <span>{presence?.onlineCount ?? 0} people hanging out</span>
           </div>
 
-          {/* CENTER: Segmented Pill Bar */}
-          {!user.isUnderage && (
-            <nav
-              aria-label="Primary navigation"
-              className="hidden md:flex items-center gap-1 rounded-full bg-white/[0.04] border border-white/10 p-1 backdrop-blur-md"
+          <Link
+            to="/terms"
+            className="hidden sm:inline-flex items-center rounded-full bg-[#1C1924] hover:bg-[#262230] border border-[#EDEAEF]/[0.08] px-3 py-1 text-xs font-medium text-[#968FA1] hover:text-[#EDEAEF] transition"
+          >
+            Safety &amp; Terms
+          </Link>
+
+          {user.role === 'admin' && (
+            <button
+              type="button"
+              onClick={() => navigate(isAdminRoute ? '/' : '/admin')}
+              className="rounded-full bg-[#262230] hover:bg-[#2e293a] border border-[#B87D9B]/40 px-3 py-1 text-xs font-semibold text-[#EDEAEF] flex items-center gap-1.5 transition"
             >
-              {[
-                { id: 'video', label: 'Live Video', icon: Video },
-                { id: 'games', label: 'Mini-Games', icon: Gamepad2 },
-                { id: 'safety', label: 'Safety Hub', icon: ShieldCheck },
-                { id: 'community', label: 'Community', icon: Users },
-              ].map((item) => {
-                const Icon = item.icon;
-                const active = !isAdminRoute && activeNavTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleNavTabClick(item.id)}
-                    className={`rounded-full px-3.5 py-1.5 text-xs font-semibold flex items-center gap-1.5 transition ${
-                      active
-                        ? 'bg-gradient-to-r from-teal-500/30 to-cyan-500/25 border border-cyan-400/45 text-white shadow-[0_0_16px_rgba(34,211,238,0.18)]'
-                        : 'text-slate-300 hover:text-white hover:bg-white/5 border border-transparent'
-                    }`}
-                  >
-                    <Icon className={`w-3.5 h-3.5 ${active ? 'text-cyan-300' : ''}`} />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
+              {isAdminRoute ? (
+                <>
+                  <ArrowLeft className="w-3.5 h-3.5 text-[#B87D9B]" />
+                  <span>Back to Lobby</span>
+                </>
+              ) : (
+                <>
+                  <Shield className="w-3.5 h-3.5 text-[#B87D9B]" />
+                  <span>Admin</span>
+                </>
+              )}
+            </button>
           )}
 
-          {/* RIGHT: Status & Profile Cluster */}
-          <div className="flex items-center gap-2 shrink-0">
-            {/* Live Stream Stats Pill */}
-            <div className="hidden xl:flex items-center gap-1.5 glass-pill rounded-full px-3 py-1 text-[11px] font-semibold text-slate-200">
-              <Radio className="w-3 h-3 text-cyan-300" />
-              <span>HD</span>
-              <span className="text-white/30">·</span>
-              <span className="text-teal-300">
-                {displayedLatency !== null ? `${displayedLatency}ms` : 'Low-Latency'}
-              </span>
-            </div>
-
-            {/* Verified Mod / Safe Shield Badge */}
-            <div
-              title="AI + Safety Moderator Protected"
-              className="hidden lg:flex items-center gap-1 rounded-full bg-teal-500/15 border border-teal-400/35 px-2.5 py-1 text-[11px] font-semibold text-teal-200"
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-teal-300" />
-              <span>{user.role === 'admin' ? 'Verified Mod' : 'Safe Verified'}</span>
-            </div>
-
-            {/* Verified Status + Karma Pill (Anonymous — no real name exposed) */}
-            <div className="hidden sm:flex items-center gap-2 glass-pill rounded-full px-3 py-1 text-xs">
-              <span className="h-2 w-2 rounded-full bg-emerald-400" />
-              <span className="font-semibold text-white">
-                {user.role === 'admin' ? 'Verified Mod' : 'Verified Member'}
-              </span>
-              <span
-                className="inline-flex items-center gap-0.5 text-[11px] text-rose-300 font-semibold pl-1 border-l border-white/10"
-                title="Good Vibes Karma"
-              >
-                <Heart className="w-3 h-3 fill-rose-400 text-rose-400" />
-                {user.karma ?? 0}
-              </span>
-            </div>
-
-            {/* Country Flag Selector */}
-            <select
-              aria-label="My country flag"
-              value={currentCountry}
-              onChange={(e) => handleUpdatePrefs({ country: e.target.value })}
-              className="glass-pill rounded-full px-2 py-1 text-xs text-white focus:outline-none focus:border-cyan-400 cursor-pointer"
-            >
-              {MY_COUNTRY_OPTIONS.map((c) => (
-                <option key={c.code} value={c.code} className="bg-[#121722] text-white">
-                  {c.flag} {c.code}
-                </option>
-              ))}
-            </select>
-
-            {/* UI Language Selector */}
-            <div className="glass-pill rounded-full px-2 py-1 flex items-center gap-1">
-              <Globe className="w-3 h-3 text-cyan-300 hidden sm:block" />
-              <select
-                aria-label="UI Language"
-                value={currentLanguage}
-                onChange={(e) => handleUpdatePrefs({ language: e.target.value })}
-                className="bg-transparent text-xs font-semibold text-slate-100 focus:outline-none cursor-pointer"
-              >
-                {SUPPORTED_LANGUAGES.map((l) => (
-                  <option key={l.code} value={l.code} className="bg-[#121722] text-white">
-                    {l.code.toUpperCase()}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {user.role === 'admin' && (
-              <button
-                type="button"
-                onClick={() => navigate(isAdminRoute ? '/' : '/admin')}
-                className="rounded-full border border-amber-400/40 bg-amber-500/15 hover:bg-amber-500/25 px-3 py-1.5 text-xs font-semibold text-amber-200 flex items-center gap-1.5 transition"
-              >
-                {isAdminRoute ? (
-                  <>
-                    <ArrowLeft className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Chat</span>
-                  </>
-                ) : (
-                  <>
-                    <Shield className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Admin</span>
-                  </>
-                )}
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={handleLogout}
-              title="Sign Out"
-              className="glass-pill hover:bg-white/10 rounded-full p-1.5 sm:px-3 sm:py-1.5 text-xs text-slate-300 flex items-center gap-1.5 transition"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">Sign Out</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="rounded-full bg-[#1C1924] hover:bg-[#262230] border border-[#EDEAEF]/[0.08] px-3 py-1 text-xs font-medium text-[#968FA1] hover:text-[#EDEAEF] flex items-center gap-1.5 transition"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Sign Out</span>
+          </button>
         </div>
-
-        {/* Mobile Segmented Pill Bar */}
-        {!user.isUnderage && (
-          <div className="md:hidden px-3 pb-2 flex items-center gap-1 overflow-x-auto">
-            {[
-              { id: 'video', label: 'Live Video' },
-              { id: 'games', label: 'Mini-Games' },
-              { id: 'safety', label: 'Safety Hub' },
-              { id: 'community', label: 'Community' },
-            ].map((item) => {
-              const active = !isAdminRoute && activeNavTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleNavTabClick(item.id)}
-                  className={`rounded-full px-3 py-1 text-[11px] font-semibold shrink-0 transition ${
-                    active
-                      ? 'bg-cyan-500/25 border border-cyan-400/50 text-white'
-                      : 'bg-white/[0.04] border border-white/10 text-slate-300'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </div>
-        )}
       </header>
 
       {(connectionError || matchError || moderationNotice || announcement || duplicateSession) && (
-        <div className="max-w-6xl mx-auto w-full px-4 pt-3 space-y-2 shrink-0">
+        <div className="max-w-[1440px] mx-auto w-full px-4 pt-2.5 space-y-2 shrink-0">
           {duplicateSession && (
-            <div className="rounded-2xl border border-amber-400/40 bg-amber-500/15 backdrop-blur-md px-4 py-3 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-3">
-              <span>
-                <strong>Active session detected in another tab.</strong>{' '}
-                Take over here to avoid duplicate matchmaking entries.
-              </span>
+            <div className="rounded-xl border border-[#B87D9B]/40 bg-[#1C1924] px-4 py-2.5 text-xs text-[#EDEAEF] flex flex-wrap items-center justify-between gap-3">
+              <span>Active session detected in another tab.</span>
               <button
                 type="button"
                 onClick={handleTakeOverSession}
-                className="rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold px-3.5 py-1.5"
+                className="btn-rose rounded-lg px-3 py-1 text-xs"
               >
-                Take Over Session
+                Use This Tab
               </button>
             </div>
           )}
           {announcement && (
-            <div
-              className={`rounded-2xl border backdrop-blur-md px-4 py-2.5 text-xs flex items-center justify-between gap-3 ${
-                announcement.severity === 'urgent'
-                  ? 'border-rose-400/40 bg-rose-500/15 text-rose-100'
-                  : announcement.severity === 'warning'
-                    ? 'border-amber-400/40 bg-amber-500/15 text-amber-100'
-                    : 'border-cyan-400/40 bg-cyan-500/15 text-cyan-100'
-              }`}
-            >
+            <div className="rounded-xl border border-[#EDEAEF]/15 bg-[#1C1924] px-4 py-2 text-xs text-[#EDEAEF] flex items-center justify-between gap-3">
               <span className="flex items-center gap-2 font-medium">
-                <Megaphone className="w-4 h-4 shrink-0" />
+                <Megaphone className="w-4 h-4 text-[#B87D9B] shrink-0" />
                 {announcement.message}
               </span>
               <button
                 type="button"
                 onClick={() => setAnnouncement(null)}
-                className="font-semibold opacity-80 hover:opacity-100"
+                className="text-[#968FA1] hover:text-[#EDEAEF] font-semibold"
               >
                 Dismiss
               </button>
             </div>
           )}
           {(connectionError || matchError) && (
-            <div className="rounded-2xl border border-rose-400/35 bg-rose-500/10 backdrop-blur-md px-4 py-2.5 text-xs text-rose-200">
+            <div className="rounded-xl border border-[#D66868]/40 bg-[#D66868]/15 px-4 py-2 text-xs text-[#EDEAEF]">
               {matchError || connectionError}
             </div>
           )}
           {moderationNotice && (
-            <div className="rounded-2xl border border-amber-400/40 bg-amber-500/15 backdrop-blur-md px-4 py-2.5 text-xs text-amber-100 flex items-center justify-between gap-3">
+            <div className="rounded-xl border border-[#B87D9B]/40 bg-[#1C1924] px-4 py-2 text-xs text-[#EDEAEF] flex items-center justify-between gap-3">
               <span>{moderationNotice.text}</span>
               <button
                 type="button"
                 onClick={() => setModerationNotice(null)}
-                className="text-amber-200 hover:text-white font-semibold"
+                className="text-[#968FA1] hover:text-[#EDEAEF] font-semibold"
               >
                 Dismiss
               </button>
@@ -1135,7 +931,18 @@ export default function App() {
         </div>
       )}
 
-      <main className={isActiveRoom ? 'flex-1 min-h-0 flex flex-col' : 'flex-1'}>
+      {!user.isUnderage && !isTelegram && (
+        <section aria-label="Session media controls" className="shrink-0 flex flex-wrap items-center gap-2 px-4 py-2 border-b border-white/10 text-xs">
+          <button type="button" onClick={() => safetyAuthorized ? setSafetyPermission(false) : (rawMediaStreamRef.current ? setSafetyPermission(true) : acquireRawMediaStream())} aria-pressed={safetyAuthorized} className="rounded border border-white/20 px-3 py-1">
+            {safetyAuthorized ? 'Revoke safety monitoring permission' : 'Enable live media / safety monitoring'}
+          </button>
+          <span>Safety monitoring permission: {safetyAuthorized ? 'Authorized' : 'Not authorized'}</span>
+          {(watchActive || observerActive) && <strong role="status" className="text-amber-300">● Safety Monitor Active</strong>}
+          <button type="button" onClick={stopRawMediaStream} className="rounded border border-rose-400 px-3 py-1">Release Camera Hardware (camera &amp; mic)</button>
+          <span>Enabling camera or microphone enables safety monitoring by default; permission can be revoked separately.</span>
+        </section>
+      )}
+      <main className={isAdminRoute ? 'flex-1' : 'flex-1 min-h-0 flex flex-col overflow-hidden'}>
         <Routes>
           <Route
             path="/admin"
@@ -1143,7 +950,7 @@ export default function App() {
               user.role === 'admin' ? (
                 <AdminDashboard apiUrl={API_URL} token={token} socket={socket} />
               ) : (
-                <div className="max-w-md mx-auto py-20 text-center text-sm text-slate-400">
+                <div className="max-w-md mx-auto py-20 text-center text-sm text-[#968FA1]">
                   Admin role required to view the Trust &amp; Safety Console.
                 </div>
               )
@@ -1161,138 +968,40 @@ export default function App() {
                   connected={connected}
                   presence={presence}
                 />
-              ) : activeNavTab === 'safety' ? (
-                <SafetyHubView user={user} />
-              ) : activeNavTab === 'community' ? (
-                <CommunityView
-                  user={user}
-                  presence={presence}
-                  onBackToLobby={() => setActiveNavTab('video')}
-                />
-              ) : activeNavTab === 'games' && !roomData ? (
-                <MiniGamesLobbyView
-                  connected={connected}
-                  onLaunchIcebreaker={(soloMode) =>
-                    handleSelectTier('icebreaker', { soloMode })
-                  }
-                />
               ) : roomData ? (
-                roomData.roomType === 'icebreaker' ? (
-                  <ModeratedIcebreakerRoom
-                    apiUrl={API_URL}
-                    token={token}
-                    user={user}
-                    socket={socket}
-                    roomData={roomData}
-                    matchPrefs={matchPrefs}
-                    onUpdatePrefs={handleUpdatePrefs}
-                    humanAvailable={humanAvailableBanner}
-                    onSwitchToHuman={handleSwitchToHuman}
-                    onLeave={handleLeaveRoom}
-                    onNextMatch={handleNextMatch}
-                    focusGamesSignal={focusGamesSignal}
-                    autoReconnect={autoReconnect}
-                    onToggleAutoReconnect={setAutoReconnect}
-                    soundEnabled={soundEnabled}
-                    onToggleSound={setSoundEnabled}
-                    textOnlyMode={textOnlyMode}
-                    onToggleTextOnly={setTextOnlyMode}
-                    onStatsUpdate={setStreamStats}
-                    isTelegram={isTelegram}
-                    onOpenExternalBrowser={openExternalBrowser}
-                    onShareInvite={shareTelegramInvite}
-                    getRawMediaStream={() => rawMediaStreamRef.current}
-                    ensureRawMediaStream={acquireRawMediaStream}
-                    onReplaceRawMediaStream={handleReplaceRawMediaStream}
-                    onPublicMediaStateChange={handlePublicMediaStateChange}
-                    onUpgradeToOpen={() =>
-                      setRoomData((prev) => (prev ? { ...prev, roomType: 'open' } : prev))
-                    }
-                  />
-                ) : (
-                  <OpenChatRoom
-                    apiUrl={API_URL}
-                    token={token}
-                    user={user}
-                    socket={socket}
-                    roomData={roomData}
-                    matchPrefs={matchPrefs}
-                    onUpdatePrefs={handleUpdatePrefs}
-                    humanAvailable={humanAvailableBanner}
-                    onSwitchToHuman={handleSwitchToHuman}
-                    onLeave={handleLeaveRoom}
-                    onNextMatch={handleNextMatch}
-                    focusGamesSignal={focusGamesSignal}
-                    autoReconnect={autoReconnect}
-                    onToggleAutoReconnect={setAutoReconnect}
-                    soundEnabled={soundEnabled}
-                    onToggleSound={setSoundEnabled}
-                    textOnlyMode={textOnlyMode}
-                    onToggleTextOnly={setTextOnlyMode}
-                    onStatsUpdate={setStreamStats}
-                    isTelegram={isTelegram}
-                    onOpenExternalBrowser={openExternalBrowser}
-                    onShareInvite={shareTelegramInvite}
-                    getRawMediaStream={() => rawMediaStreamRef.current}
-                    ensureRawMediaStream={acquireRawMediaStream}
-                    onReplaceRawMediaStream={handleReplaceRawMediaStream}
-                    onPublicMediaStateChange={handlePublicMediaStateChange}
-                  />
-                )
-              ) : queueTier ? (
-                <div className="max-w-md mx-auto px-4 py-20 text-center space-y-5">
-                  <div className="glass-panel-strong p-8 space-y-5">
-                    <div className="mx-auto h-14 w-14 rounded-full border-2 border-cyan-400 border-t-transparent animate-spin" />
-                    <div>
-                      <h2 className="text-lg font-bold text-white">
-                        Matching in {queueTier === 'icebreaker' ? 'Icebreaker' : 'Live Video'} Queue
-                      </h2>
-                      <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-                        Filtering by your gender, country, language, and shared interests. Open a
-                        second tab to test live 1-on-1 matching!
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap justify-center gap-2.5">
-                      {queueTier === 'icebreaker' && (
-                        <button
-                          type="button"
-                          onClick={() => handleSelectTier('icebreaker', { soloMode: true })}
-                          className="glow-cyan-btn rounded-xl px-4 py-2 text-xs font-bold"
-                        >
-                          Try Guided Solo Mode
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={handleCancelQueue}
-                        className="glass-pill hover:bg-white/10 rounded-xl px-4 py-2 text-xs font-semibold text-slate-200"
-                      >
-                        Cancel Search
-                      </button>
-                    </div>
-                  </div>
-                </div>
+                <TheaterWorkspace
+                  apiUrl={API_URL}
+                  token={token}
+                  user={user}
+                  socket={socket}
+                  roomData={roomData}
+                  initialCamOn={lobbyCamOn}
+                  initialMicOn={lobbyMicOn}
+                  onLeave={handleLeaveRoom}
+                  onNextMatch={handleNextMatch}
+                  isTelegram={isTelegram}
+                  getRawMediaStream={getRawMediaStream}
+                  ensureRawMediaStream={acquireRawMediaStream}
+                  onReplaceRawMediaStream={handleReplaceRawMediaStream}
+                  onPublicMediaStateChange={handlePublicMediaStateChange}
+                  safetyAuthorized={safetyAuthorized}
+                  safetyAuthorizationRef={safetyAuthorizedRef}
+                  onObserverActiveChange={setObserverActive}
+                />
               ) : (
                 <TierSelector
                   user={user}
-                  presence={presence}
                   connected={connected}
                   matchPrefs={matchPrefs}
                   onUpdatePrefs={handleUpdatePrefs}
-                  onSelectTier={handleSelectTier}
-                  autoReconnect={autoReconnect}
-                  onToggleAutoReconnect={setAutoReconnect}
-                  soundEnabled={soundEnabled}
-                  onToggleSound={setSoundEnabled}
-                  textOnlyMode={textOnlyMode}
-                  onToggleTextOnly={setTextOnlyMode}
+                  onStartMatch={handleStartMatch}
+                  onCancelQueue={handleCancelQueue}
+                  isSearching={Boolean(queueTier)}
                   lobbyMediaStream={lobbyMediaStream}
-                  cameraStatus={cameraStatus}
-                  onRetryCamera={acquireRawMediaStream}
-                  isTelegram={isTelegram}
-                  startParamInfo={startParamInfo}
-                  onShareInvite={shareTelegramInvite}
-                  onOpenExternalBrowser={openExternalBrowser}
+                  lobbyCamOn={lobbyCamOn}
+                  lobbyMicOn={lobbyMicOn}
+                  onToggleLobbyCam={handleToggleLobbyCam}
+                  onToggleLobbyMic={handleToggleLobbyMic}
                 />
               )
             }

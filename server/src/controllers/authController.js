@@ -222,7 +222,7 @@ async function completeOnboarding(req, res) {
     ? interests.map((i) => String(i).trim()).filter(Boolean).slice(0, 8)
     : [];
 
-  const VALID_GENDERS = new Set(['man', 'woman', 'non-binary', 'prefer_not_to_say']);
+  const VALID_GENDERS = new Set(['man', 'woman', 'other', 'non-binary', 'prefer_not_to_say']);
   const VALID_SEEKING = new Set(['everyone', 'women', 'men', 'non-binary']);
   const cleanGender = VALID_GENDERS.has(String(gender).toLowerCase())
     ? String(gender).toLowerCase()
@@ -254,7 +254,7 @@ async function completeOnboarding(req, res) {
 
 async function updatePreferences(req, res) {
   const { language, gender, seekingGender, country, seekingCountry, interests } = req.body || {};
-  const VALID_GENDERS = new Set(['man', 'woman', 'non-binary', 'prefer_not_to_say']);
+  const VALID_GENDERS = new Set(['man', 'woman', 'other', 'non-binary', 'prefer_not_to_say']);
   const VALID_SEEKING = new Set(['everyone', 'women', 'men', 'non-binary']);
 
   const patch = { id: req.user.id };

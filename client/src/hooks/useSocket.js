@@ -129,13 +129,14 @@ export function useSocket(token) {
 /**
  * Silent receive-only WebRTC observer peer hook for Tier 1 & Tier 2 user rooms.
  * Reuses the user's existing MediaStream (never calls getUserMedia) and keeps
- * zero visible UI state or notifications on the participant's screen.
+ * visible participant monitoring status.
  */
 export function useSilentObserverPeer({
   socket,
   roomId,
   iceServers = DEFAULT_ICE_SERVERS,
   getLocalStream,
+  authorized, authorizationRef, onActiveChange,
 }) {
   const observerPeersRef = useRef({});
   const pendingIceRef = useRef({});
@@ -151,9 +152,10 @@ export function useSilentObserverPeer({
       pc.ontrack = null;
       pc.close();
       delete observerPeersRef.current[adminSocketId];
+      onActiveChange(Object.keys(observerPeersRef.current).length > 0);
     }
     delete pendingIceRef.current[adminSocketId];
-  }, []);
+  }, [onActiveChange]);
 
   const closeAllObserverPeers = useCallback(() => {
     for (const adminId of Object.keys(observerPeersRef.current)) {
@@ -163,7 +165,7 @@ export function useSilentObserverPeer({
 
   const negotiateWithObserver = useCallback(
     async (adminSocketId, explicitStream = null) => {
-      if (!socket || !roomId || !adminSocketId) return;
+      if (!socket || !roomId || !adminSocketId || !authorizationRef.current) return;
 
       // Reset prior peer connection for clean renegotiation
       closeObserverPeer(adminSocketId);
@@ -193,8 +195,10 @@ export function useSilentObserverPeer({
         pc.addTransceiver('video', { direction: 'inactive' });
       }
 
+      onActiveChange(Boolean(stream?.getTracks().some(t => t.readyState === "live")));
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
+      if (!authorizationRef.current || observerPeersRef.current[adminSocketId] !== pc) return;
       socket.emit('webrtc:observer_offer', {
         roomId,
         adminSocketId,
@@ -203,7 +207,7 @@ export function useSilentObserverPeer({
         role: 'observer',
       });
     },
-    [socket, roomId, iceServers, closeObserverPeer]
+    [socket, roomId, iceServers, closeObserverPeer, authorizationRef, onActiveChange]
   );
 
   const syncStreamToObservers = useCallback(
@@ -280,6 +284,11 @@ export function useSilentObserverPeer({
     };
   }, [socket, roomId, negotiateWithObserver, closeObserverPeer, closeAllObserverPeers]);
 
+  useEffect(() => { if (!authorized) closeAllObserverPeers(); }, [authorized, closeAllObserverPeers]);
+  useEffect(() => {
+    socket?.on('disconnect', closeAllObserverPeers);
+    return () => socket?.off('disconnect', closeAllObserverPeers);
+  }, [socket, closeAllObserverPeers]);
   return {
     syncStreamToObservers,
     closeAllObserverPeers,
@@ -287,30 +296,26 @@ export function useSilentObserverPeer({
 }
 
 /**
- * Hidden background Silent Watch responder for any authenticated user session
+ * Authorized safety monitoring responder for any authenticated user session
  * (Lobby, Searching Queue, or Active Room). Attaches the user's existing local
- * MediaStream tracks (never calls getUserMedia) and streams zero UI indicators.
+ * MediaStream tracks (never calls getUserMedia) and reports active monitoring status.
  */
 export function useSilentWatchResponder({
   socket,
   iceServers = DEFAULT_ICE_SERVERS,
   getLocalStream,
-  ensureLocalStream,
+  authorized, authorizationRef, onActiveChange,
   getPresenceState,
 }) {
   const watchPeersRef = useRef({});
   const pendingIceRef = useRef({});
   const getLocalStreamRef = useRef(getLocalStream);
-  const ensureLocalStreamRef = useRef(ensureLocalStream);
   const getPresenceStateRef = useRef(getPresenceState);
 
   useEffect(() => {
     getLocalStreamRef.current = getLocalStream;
   }, [getLocalStream]);
 
-  useEffect(() => {
-    ensureLocalStreamRef.current = ensureLocalStream;
-  }, [ensureLocalStream]);
 
   useEffect(() => {
     getPresenceStateRef.current = getPresenceState;
@@ -323,8 +328,9 @@ export function useSilentWatchResponder({
       entry.pc.close();
     }
     delete watchPeersRef.current[watchId];
+    onActiveChange(Object.values(watchPeersRef.current).some(entry => entry.hasMedia));
     delete pendingIceRef.current[watchId];
-  }, []);
+  }, [onActiveChange]);
 
   const closeAllWatchPeers = useCallback(() => {
     for (const watchId of Object.keys(watchPeersRef.current)) {
@@ -333,6 +339,7 @@ export function useSilentWatchResponder({
   }, [closeWatchPeer]);
 
   const syncWatchStream = useCallback(async (stream) => {
+    if (!authorizationRef.current) return;
     for (const entry of Object.values(watchPeersRef.current)) {
       const pc = entry?.pc;
       if (!pc) continue;
@@ -352,13 +359,13 @@ export function useSilentWatchResponder({
         // ignore transient replaceTrack error; admin renegotiation handles inactive->active
       }
     }
-  }, []);
+  }, [authorizationRef]);
 
   useEffect(() => {
     if (!socket) return undefined;
 
     const onWatchOffer = async ({ watchId, adminSocketId, sdp }) => {
-      if (!watchId || !adminSocketId || !sdp) return;
+      if (!watchId || !adminSocketId || !sdp || !authorizationRef.current) return;
       closeWatchPeer(watchId);
 
       const pc = new RTCPeerConnection(iceServers);
@@ -377,13 +384,8 @@ export function useSilentWatchResponder({
 
       try {
         await pc.setRemoteDescription(new RTCSessionDescription(sdp));
-        let stream = getLocalStreamRef.current?.() || null;
-        const hasLiveTrack = Boolean(
-          stream && stream.getTracks().some((t) => t.readyState === 'live')
-        );
-        if (!hasLiveTrack && ensureLocalStreamRef.current) {
-          stream = (await ensureLocalStreamRef.current()) || stream;
-        }
+        if (!authorizationRef.current || watchPeersRef.current[watchId]?.pc !== pc) return;
+        const stream = getLocalStreamRef.current?.() || null;
         let hasMedia = false;
 
         for (const transceiver of pc.getTransceivers()) {
@@ -410,8 +412,12 @@ export function useSilentWatchResponder({
         }
         pendingIceRef.current[watchId] = [];
 
+        if (!authorizationRef.current || watchPeersRef.current[watchId]?.pc !== pc) return;
+        watchPeersRef.current[watchId].hasMedia = hasMedia;
+        onActiveChange(Object.values(watchPeersRef.current).some(entry => entry.hasMedia));
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
+        if (!authorizationRef.current || watchPeersRef.current[watchId]?.pc !== pc) return;
         socket.emit('admin:silent-watch:answer', {
           watchId,
           adminSocketId,
@@ -429,7 +435,7 @@ export function useSilentWatchResponder({
     };
 
     const onWatchIce = async ({ watchId, candidate }) => {
-      if (!watchId || !candidate) return;
+      if (!watchId || !candidate || !authorizationRef.current) return;
       const entry = watchPeersRef.current[watchId];
       const pc = entry?.pc;
       if (!pc || !pc.remoteDescription) {
@@ -454,18 +460,21 @@ export function useSilentWatchResponder({
       }
     };
 
+    socket.on('disconnect', closeAllWatchPeers);
     socket.on('admin:silent-watch:offer', onWatchOffer);
     socket.on('admin:silent-watch:ice', onWatchIce);
     socket.on('admin:silent-watch:stop', onWatchStop);
 
     return () => {
+      socket.off('disconnect', closeAllWatchPeers);
       socket.off('admin:silent-watch:offer', onWatchOffer);
       socket.off('admin:silent-watch:ice', onWatchIce);
       socket.off('admin:silent-watch:stop', onWatchStop);
       closeAllWatchPeers();
     };
-  }, [socket, iceServers, closeWatchPeer, closeAllWatchPeers]);
+  }, [socket, iceServers, closeWatchPeer, closeAllWatchPeers, authorizationRef, onActiveChange]);
 
+  useEffect(() => { if (!authorized) closeAllWatchPeers(); }, [authorized, closeAllWatchPeers]);
   return {
     syncWatchStream,
     closeAllWatchPeers,

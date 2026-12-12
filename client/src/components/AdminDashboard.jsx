@@ -88,8 +88,8 @@ function SilentWatchModal({
   const activeGame = watch.snapshot?.activeGame || clientState.activeGame || null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
-      <div className="w-full max-w-5xl glass-panel-strong border border-white/15 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#131118]/90 p-4">
+      <div className="w-full max-w-5xl matte-panel border border-[#EDEAEF]/15 overflow-hidden flex flex-col max-h-[92vh]">
         {/* Modal Header */}
         <div className="px-5 py-3.5 border-b border-white/10 bg-[#0B0E14]/80 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -144,7 +144,7 @@ function SilentWatchModal({
           <button
             type="button"
             onClick={onClose}
-            className="glass-pill hover:bg-white/10 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-200 flex items-center gap-1.5"
+            className="matte-pill rounded-xl px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5"
           >
             <X className="w-4 h-4" />
             Close Monitor
@@ -210,7 +210,7 @@ function SilentWatchModal({
             </div>
 
             {/* Direct Moderation Controls inside Monitor */}
-            <div className="glass-panel p-4 space-y-3">
+            <div className="matte-panel p-4 space-y-3">
               <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
                 Direct Safety Moderation
               </div>
@@ -257,7 +257,7 @@ function SilentWatchModal({
 
           {/* Right: Live Metadata, Chat Transcript & Strikes */}
           <div className="lg:col-span-6 space-y-4">
-            <div className="glass-panel p-4 space-y-2.5 text-xs">
+            <div className="matte-panel p-4 space-y-2.5 text-xs">
               <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
                 Real-Time Activity &amp; Filter Telemetry
               </div>
@@ -306,7 +306,7 @@ function SilentWatchModal({
               )}
             </div>
 
-            <div className="glass-panel p-4 space-y-2">
+            <div className="matte-panel p-4 space-y-2">
               <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
                 Live Chat Transcript ({recentMessages.length})
               </div>
@@ -324,7 +324,7 @@ function SilentWatchModal({
               </div>
             </div>
 
-            <div className="glass-panel p-4 space-y-2">
+            <div className="matte-panel p-4 space-y-2">
               <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
                 Strike &amp; Report History ({reports.length} reports · {aiLogs.length} AI flags)
               </div>
@@ -799,7 +799,7 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
     const onWatchEnded = ({ targetSocketId }) => {
       if (silentWatchRef.current?.targetSocketId === targetSocketId) {
         stopSilentWatch(false);
-        setActionNotice('Observed user disconnected from platform.');
+        setActionNotice('Safety monitoring ended or permission was revoked.');
       }
     };
 
@@ -1046,7 +1046,7 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
     const onObserveRoomEnded = ({ roomId }) => {
       if (roomId && roomId === observingRoomIdRef.current) {
         stopObserving(false);
-        setActionNotice('Observed room has ended.');
+        setActionNotice('Room safety monitoring ended or permission was revoked.');
       }
     };
 
@@ -1267,6 +1267,17 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
       );
     });
   }, [data?.onlineUsersRoster, rosterFilter, rosterSearch]);
+
+  useEffect(() => {
+    if (selectedUserId) return;
+    const firstOnline = (data?.onlineUsersRoster || [])[0];
+    const firstDir = (data?.directory || []).find((u) => u.online) || (data?.directory || [])[0];
+    const nextId = firstOnline?.userId || firstDir?.userId || null;
+    if (nextId) {
+      setSelectedUserId(nextId);
+      inspectUser(nextId, true);
+    }
+  }, [selectedUserId, data?.onlineUsersRoster, data?.directory, inspectUser]);
 
   const metrics = data?.metrics || {};
   const liveState = inspectedUser?.liveState;
@@ -1511,7 +1522,7 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
       </div>
 
       {tab === 'roster' && (
-        <div className="glass-panel overflow-hidden">
+        <div className="matte-panel overflow-hidden">
           <div className="p-4 border-b border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
@@ -1673,7 +1684,7 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
                             <button
                               type="button"
                               onClick={() => startSilentWatch(u)}
-                              className="glow-cyan-btn rounded-xl px-3 py-1.5 text-[11px] font-bold inline-flex items-center gap-1.5 transition"
+                              className="btn-rose rounded-xl px-3 py-1.5 text-[11px] inline-flex items-center gap-1.5 transition"
                             >
                               <Eye className="w-3.5 h-3.5" />
                               Silent Watch
@@ -1684,7 +1695,7 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
                                 setTab('inspector');
                                 handleSelectUser(u.userId);
                               }}
-                              className="glass-pill hover:bg-white/10 rounded-xl px-2.5 py-1.5 text-[11px] font-medium text-slate-200"
+                              className="matte-pill rounded-xl px-2.5 py-1.5 text-[11px] font-medium"
                             >
                               Inspect
                             </button>
@@ -1792,11 +1803,6 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
                             <span>
                               Paired with {item.partnerAlias} ({item.roomId})
                             </span>
-                            {item.partnerAlias.includes('[BOT]') && (
-                              <span className="rounded bg-violet-500/20 border border-violet-500/40 px-1 py-0.5 text-[9px] font-bold text-violet-200">
-                                [BOT]
-                              </span>
-                            )}
                           </div>
                         )}
                       </div>
@@ -1930,8 +1936,7 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
                       )}
 
                       {['tier1_moderated', 'tier2_open'].includes(liveState?.status) &&
-                        liveState?.roomId &&
-                        !inspectedUser?.roomInfo?.isBot && (
+                        liveState?.roomId && (
                           <button
                             type="button"
                             onClick={() => startObservingRoom(liveState.roomId)}
@@ -2057,7 +2062,7 @@ export default function AdminDashboard({ apiUrl, token, socket }) {
                                   { mode: 'inline' }
                                 );
                               }}
-                              className="glow-cyan-btn rounded-lg px-2.5 py-1 text-[11px] font-bold flex items-center gap-1"
+                              className="btn-rose rounded-lg px-2.5 py-1 text-[11px] flex items-center gap-1"
                             >
                               <Video className="w-3 h-3" />
                               Start Silent Watch

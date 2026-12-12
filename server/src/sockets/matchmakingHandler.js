@@ -2,16 +2,10 @@ const crypto = require('crypto');
 const storage = require('../config/storage');
 const telemetry = require('../config/telemetry');
 const rateLimiter = require('../middleware/rateLimiter');
-const {
-  MAX_BOT_SESSIONS,
-  countActiveBotSessions,
-  pickAvailablePersona,
-} = require('../config/aiCompanion');
 
 const MATCH_FALLBACK_MS = Number(process.env.MATCH_FALLBACK_MS) || 5000;
-const BOT_FALLBACK_MS = Number(process.env.BOT_FALLBACK_MS) || 12000;
 const SILENCE_BREAKER_MS = Number(process.env.SILENCE_BREAKER_MS) || 15000;
-const QUEUE_RATE_LIMIT = Number(process.env.QUEUE_RATE_LIMIT) || 4;
+const QUEUE_RATE_LIMIT = Number(process.env.QUEUE_RATE_LIMIT) || 25;
 const QUEUE_RATE_WINDOW_MS = Number(process.env.QUEUE_RATE_WINDOW_MS) || 60000;
 
 const ICEBREAKER_PROMPTS = [
@@ -60,10 +54,6 @@ function clearEntryTimers(entry) {
     clearTimeout(entry.fallbackTimer);
     entry.fallbackTimer = null;
   }
-  if (entry.botWarmupTimer) {
-    clearTimeout(entry.botWarmupTimer);
-    entry.botWarmupTimer = null;
-  }
 }
 
 function removeFromAllQueues(state, socketId) {
@@ -78,7 +68,7 @@ function removeFromAllQueues(state, socketId) {
   }
 }
 
-const VALID_GENDERS = new Set(['man', 'woman', 'non-binary', 'prefer_not_to_say']);
+const VALID_GENDERS = new Set(['man', 'woman', 'other', 'non-binary', 'prefer_not_to_say']);
 const VALID_SEEKING = new Set(['everyone', 'women', 'men', 'non-binary']);
 
 function normalizeCountryCode(value, fallback = 'GLOBAL') {
@@ -92,7 +82,7 @@ function prefMatchesGender(preference = 'everyone', partnerGender = 'prefer_not_
   if (!preference || preference === 'everyone') return true;
   if (preference === 'women') return partnerGender === 'woman';
   if (preference === 'men') return partnerGender === 'man';
-  if (preference === 'non-binary') return partnerGender === 'non-binary';
+  if (preference === 'non-binary') return partnerGender === 'non-binary' || partnerGender === 'other';
   return true;
 }
 
@@ -196,6 +186,14 @@ async function pairQueuedUsers(io, state, requestedTier, partner, entry) {
     members: [partner, entry],
     promptIndex: 0,
     upgradeConsent: new Set(),
+    adultConsent: {
+      status: 'locked',
+      requesterId: null,
+      expiresAt: null,
+      timer: null,
+    },
+    pendingGameInvite: null,
+    game: null,
     hasMessages: false,
     sharedInterests,
     silenceTimer: null,
@@ -256,6 +254,7 @@ async function pairQueuedUsers(io, state, requestedTier, partner, entry) {
   state.notifyAdmins?.();
 
   const webrtcAllowed = requestedTier !== 'underage_support';
+  const initialAdultConsent = { status: 'locked', requesterId: null, expiresAt: null };
 
   partnerSocket.emit('matchmaking:matched', {
     roomId,
@@ -263,6 +262,7 @@ async function pairQueuedUsers(io, state, requestedTier, partner, entry) {
     isSolo: false,
     isInitiator: true,
     webrtcAllowed,
+    adultConsent: initialAdultConsent,
     currentPrompt: ICEBREAKER_PROMPTS[0],
     sharedInterests,
     partner: {
@@ -275,6 +275,7 @@ async function pairQueuedUsers(io, state, requestedTier, partner, entry) {
       karma: entry.karma ?? 0,
       textOnly: Boolean(entry.textOnly),
       interests: entry.interests,
+      isUnderage: Boolean(entry.isUnderage),
       isVerified: true,
     },
   });
@@ -285,6 +286,7 @@ async function pairQueuedUsers(io, state, requestedTier, partner, entry) {
     isSolo: false,
     isInitiator: false,
     webrtcAllowed,
+    adultConsent: initialAdultConsent,
     currentPrompt: ICEBREAKER_PROMPTS[0],
     sharedInterests,
     partner: {
@@ -297,6 +299,7 @@ async function pairQueuedUsers(io, state, requestedTier, partner, entry) {
       karma: partner.karma ?? 0,
       textOnly: Boolean(partner.textOnly),
       interests: partner.interests,
+      isUnderage: Boolean(partner.isUnderage),
       isVerified: true,
     },
   });
@@ -329,6 +332,14 @@ function leaveCurrentRoom(io, state, socket, reason = 'partner_left') {
   if (room.silenceTimer) {
     clearTimeout(room.silenceTimer);
     room.silenceTimer = null;
+  }
+  if (room.adultConsent?.timer) {
+    clearTimeout(room.adultConsent.timer);
+    room.adultConsent.timer = null;
+  }
+  if (room.pendingGameInvite?.timer) {
+    clearTimeout(room.pendingGameInvite.timer);
+    room.pendingGameInvite.timer = null;
   }
 
   const remaining = room.members.filter((m) => m.socketId !== socket.id);
@@ -401,7 +412,6 @@ function takeoverUserSession(io, state, newSocket) {
     .getSocketIds(userId)
     .filter((sid) => sid !== newSocket.id);
 
-  // Also scan queues/rooms directly in case a socket just disconnected or raced
   for (const queue of Object.values(state.queues)) {
     for (const entry of queue) {
       if (entry.userId === userId && entry.socketId !== newSocket.id && !otherSocketIds.includes(entry.socketId)) {
@@ -446,7 +456,7 @@ function registerMatchmakingHandlers(io, socket, state) {
       if (!freshUser.onboarded || !freshUser.policyAcceptedAt) {
         return socket.emit('matchmaking:error', {
           message:
-            'Please complete onboarding and accept the Terms of Service & Privacy Policy first.',
+            'Please accept the Terms of Service & Privacy Policy first before joining.',
         });
       }
 
@@ -454,7 +464,7 @@ function registerMatchmakingHandlers(io, socket, state) {
         const remainingSec = Math.ceil((freshUser.cooldownUntil - Date.now()) / 1000);
         const mins = Math.ceil(remainingSec / 60);
         return socket.emit('matchmaking:error', {
-          message: `Queue cooldown active (${mins} min remaining) due to repeated AI moderation flags.`,
+          message: `Queue cooldown active (${mins} min remaining) due to repeated safety flags.`,
           cooldownUntil: freshUser.cooldownUntil,
         });
       }
@@ -471,21 +481,19 @@ function registerMatchmakingHandlers(io, socket, state) {
         }
       }
 
-      if (!payload.switchFromBot) {
-        const queueRate = rateLimiter.check(
-          'queue_join',
-          freshUser.id,
-          QUEUE_RATE_LIMIT,
-          QUEUE_RATE_WINDOW_MS
-        );
-        if (!queueRate.allowed) {
-          return socket.emit('matchmaking:error', {
-            message: `Too many queue joins (max ${QUEUE_RATE_LIMIT}/min). Please wait a moment.`,
-          });
-        }
+      const queueRate = rateLimiter.check(
+        'queue_join',
+        freshUser.id,
+        QUEUE_RATE_LIMIT,
+        QUEUE_RATE_WINDOW_MS
+      );
+      if (!queueRate.allowed) {
+        return socket.emit('matchmaking:error', {
+          message: `Too many queue joins (max ${QUEUE_RATE_LIMIT}/min). Please wait a moment.`,
+        });
       }
 
-      let requestedTier = payload.tier || 'icebreaker';
+      const requestedTier = payload.tier || 'open';
       if (!['icebreaker', 'open', 'underage_support'].includes(requestedTier)) {
         return socket.emit('matchmaking:error', { message: 'Invalid chat tier requested.' });
       }
@@ -517,7 +525,7 @@ function registerMatchmakingHandlers(io, socket, state) {
         socketId: socket.id,
         userId: freshUser.id,
         alias: freshUser.alias || freshUser.name,
-        avatarColor: freshUser.avatarColor || '#6366f1',
+        avatarColor: freshUser.avatarColor || '#B87D9B',
         language: payload.language || freshUser.language || 'en',
         country: resolvedCountry,
         seekingCountry: resolvedSeekingCountry,
@@ -533,8 +541,8 @@ function registerMatchmakingHandlers(io, socket, state) {
         joinedAt: Date.now(),
       };
 
-      // Solo guided reflection / practice room option for single-user testing or quiet reflection
-      if (payload.soloMode) {
+      // Guided reflection room strictly for underage support queue if requested
+      if (payload.soloMode && requestedTier === 'underage_support') {
         const roomId = `solo_${crypto.randomUUID().slice(0, 8)}`;
         const room = {
           id: roomId,
@@ -543,31 +551,24 @@ function registerMatchmakingHandlers(io, socket, state) {
           members: [entry],
           promptIndex: 0,
           upgradeConsent: new Set(),
+          adultConsent: { status: 'locked', requesterId: null, expiresAt: null, timer: null },
+          pendingGameInvite: null,
+          game: null,
           createdAt: Date.now(),
         };
         state.rooms.set(roomId, room);
         state.socketToRoom.set(socket.id, roomId);
         socket.join(roomId);
 
-        const soloStatus =
-          requestedTier === 'icebreaker'
-            ? 'tier1_moderated'
-            : requestedTier === 'open'
-              ? 'tier2_open'
-              : 'underage_queue';
-
         telemetry.updateUserStatus(entry.userId, {
-          status: soloStatus,
+          status: 'underage_queue',
           roomId,
           partnerId: 'guide_companion',
-          partnerAlias:
-            requestedTier === 'underage_support'
-              ? 'Youth Safety Guide'
-              : 'Icebreaker Companion',
+          partnerAlias: 'Youth Safety Guide',
         });
         telemetry.recordEvent(entry.userId, {
           type: 'room_joined',
-          summary: `Joined solo ${requestedTier} session (${roomId})`,
+          summary: `Joined youth support session (${roomId})`,
           meta: { roomId, tier: requestedTier, solo: true },
         });
         state.notifyAdmins?.();
@@ -578,11 +579,12 @@ function registerMatchmakingHandlers(io, socket, state) {
           isSolo: true,
           isInitiator: true,
           webrtcAllowed: false,
+          adultConsent: { status: 'locked', requesterId: null, expiresAt: null },
           currentPrompt: ICEBREAKER_PROMPTS[0],
           partner: {
             userId: 'guide_companion',
-            alias: requestedTier === 'underage_support' ? 'Youth Safety Guide' : 'Icebreaker Companion',
-            avatarColor: '#10b981',
+            alias: 'Youth Safety Guide',
+            avatarColor: '#B87D9B',
             language: entry.language,
             interests: ['Mindful Dialogue', 'Safe Space'],
             isGuide: true,
@@ -594,9 +596,9 @@ function registerMatchmakingHandlers(io, socket, state) {
 
       const queue = state.queues[requestedTier];
       let bestIndex = -1;
-      let bestScore = 0;
+      let bestScore = -1;
 
-      // Pass 1: weighted match (shared interest tag or preferred language)
+      // Pass 1: weighted match among compatible humans
       for (let i = 0; i < queue.length; i += 1) {
         if (!canPair(entry, queue[i])) continue;
         const score = scoreMatch(entry, queue[i]);
@@ -637,110 +639,7 @@ function registerMatchmakingHandlers(io, socket, state) {
           pairQueuedUsers(io, state, requestedTier, partner, entry).catch(() => {});
         }, MATCH_FALLBACK_MS);
 
-        // 12-Second AI Warm-Up Companion fallback (18+ only, hard-capped at MAX_BOT_SESSIONS = 2)
-        if (!entry.isUnderage && (requestedTier === 'icebreaker' || requestedTier === 'open')) {
-          entry.botWarmupTimer = setTimeout(() => {
-            const q = state.queues[requestedTier];
-            const selfIdx = q.findIndex((e) => e.socketId === entry.socketId);
-            if (selfIdx === -1) return;
-            if (countActiveBotSessions(state) >= MAX_BOT_SESSIONS) return;
-
-            const targetSocket = io.sockets.sockets.get(entry.socketId);
-            if (!targetSocket) return;
-
-            q.splice(selfIdx, 1);
-            clearEntryTimers(entry);
-
-            const persona = pickAvailablePersona(state, entry.interests);
-            const botRoomId = `bot_${crypto.randomUUID().slice(0, 8)}`;
-            const botRoom = {
-              id: botRoomId,
-              type: requestedTier,
-              isSolo: false,
-              isBot: true,
-              botPersona: persona,
-              members: [entry],
-              promptIndex: 0,
-              upgradeConsent: new Set(),
-              hasMessages: false,
-              recentHistory: [],
-              createdAt: Date.now(),
-            };
-
-            state.rooms.set(botRoomId, botRoom);
-            state.socketToRoom.set(entry.socketId, botRoomId);
-            targetSocket.join(botRoomId);
-
-            const botStatus = requestedTier === 'icebreaker' ? 'tier1_moderated' : 'tier2_open';
-            telemetry.updateUserStatus(entry.userId, {
-              status: botStatus,
-              roomId: botRoomId,
-              partnerId: persona.userId,
-              partnerAlias: persona.alias,
-            });
-            telemetry.recordEvent(entry.userId, {
-              type: 'room_joined',
-              summary: `Paired with AI Warm-Up Host ${persona.alias} (${botRoomId})`,
-              meta: { roomId: botRoomId, tier: requestedTier, isBot: true },
-            });
-            state.notifyAdmins?.();
-            broadcastPresence(io, state);
-
-            targetSocket.emit('matchmaking:matched', {
-              roomId: botRoomId,
-              roomType: requestedTier,
-              isSolo: false,
-              isBot: true,
-              isInitiator: true,
-              webrtcAllowed: false,
-              currentPrompt: ICEBREAKER_PROMPTS[0],
-              partner: {
-                userId: persona.userId,
-                alias: persona.alias,
-                displayName: persona.displayName,
-                roleTitle: persona.roleTitle,
-                avatarColor: persona.avatarColor,
-                language: persona.language,
-                country: 'GLOBAL',
-                karma: 99,
-                interests: persona.interests,
-                isBot: true,
-              },
-            });
-
-            setTimeout(() => {
-              if (!state.rooms.has(botRoomId)) return;
-              const greetingMsg = {
-                id: `msg_${crypto.randomUUID().slice(0, 10)}`,
-                roomId: botRoomId,
-                senderId: persona.userId,
-                senderAlias: persona.alias,
-                senderColor: persona.avatarColor,
-                text: persona.greeting,
-                isBot: true,
-                timestamp: new Date().toISOString(),
-              };
-              botRoom.recentHistory.push(greetingMsg);
-              io.to(botRoomId).emit('chat:message', greetingMsg);
-            }, 800);
-          }, BOT_FALLBACK_MS);
-        }
-
         queue.push(entry);
-
-        // Notify any compatible user currently in a bot room that a real human just arrived!
-        for (const activeRoom of state.rooms.values()) {
-          if (!activeRoom.isBot || activeRoom.members.length !== 1) continue;
-          const botRoomHuman = activeRoom.members[0];
-          if (canPair(entry, botRoomHuman)) {
-            io.to(botRoomHuman.socketId).emit('queue:human_available', {
-              roomId: activeRoom.id,
-              tier: requestedTier,
-              waitingAlias: 'Stranger',
-              message: 'Real match found in lobby! Switch Now',
-            });
-          }
-        }
 
         const queueStatus = requestedTier === 'underage_support' ? 'underage_queue' : 'queue';
         telemetry.updateUserStatus(entry.userId, {
@@ -762,7 +661,7 @@ function registerMatchmakingHandlers(io, socket, state) {
       }
 
       broadcastPresence(io, state);
-    } catch (err) {
+    } catch {
       socket.emit('matchmaking:error', { message: 'Matchmaking error occurred.' });
     }
   });
