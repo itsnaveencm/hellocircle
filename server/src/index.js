@@ -195,13 +195,39 @@ app.post('/api/admin/users/:id/unban', requireAuth, requireAdmin, adminControlle
 // Authenticated Socket.IO pipeline
 io.use(verifySocketAuth);
 
+// Reject duplicate live guest identifiers before registering a session.
+io.use((socket, next) => {
+  if (socket.user.isGuest && [...matchmakingState.connectedUsers.values()].some(entry => entry.userId === socket.user.id)) return next(new Error('Guest session already connected.'));
+  next();
+});
 io.on('connection', (socket) => {
+  socket.use(([event, ...args], next) => {
+    if (socket.user.isGuest && (event.startsWith('admin:') || event.startsWith('fling:'))) {
+      const ack = args[args.length - 1];
+      if (typeof ack === 'function') ack({ ok: false, error: 'Sign-in required.' });
+      return;
+    }
+    next();
+  });
   registerConnectedUser(matchmakingState, socket);
   broadcastPresence(io, matchmakingState);
   registerAdminHandlers(io, socket, matchmakingState);
   registerMatchmakingHandlers(io, socket, matchmakingState);
   registerSignalingHandlers(io, socket, matchmakingState);
   registerChatHandlers(io, socket, matchmakingState);
+  socket.on('guest:report', async ({ roomId, category, details } = {}, ack) => {
+    if (typeof ack !== 'function') return;
+    const room = matchmakingState.activeRooms.get(roomId);
+    if (!socket.user.isGuest || !room?.users.includes(socket.id)) return ack({ ok: false, error: 'Active guest room required.' });
+    const peerId = room.users.find(id => id !== socket.id);
+    const peer = matchmakingState.connectedUsers.get(peerId);
+    if (!peer) return ack({ ok: false, error: 'Partner unavailable.' });
+    let status = 200;
+    await reportController.createReport({ user: socket.user, app, body: { roomId, category, details, reportedUserId: peer.userId } }, {
+      status(code) { status = code; return this; },
+      json(body) { ack({ ok: status < 400, ...body }); },
+    });
+  });
   matchmakingState.notifyAdmins();
 });
 

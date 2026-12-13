@@ -1,7 +1,8 @@
 const crypto = require('crypto');
 const storage = require('../config/storage');
 const rateLimiter = require('../middleware/rateLimiter');
-const { isAdminUser } = require('../middleware/authMiddleware');
+const { isAdminUser, resolveUserFromToken } = require('../middleware/authMiddleware');
+const { sanitizeUser } = require('../controllers/authController');
 
 const QUEUE_RATE_LIMIT = Number(process.env.QUEUE_RATE_LIMIT) || 30;
 const QUEUE_RATE_WINDOW_MS = Number(process.env.QUEUE_RATE_WINDOW_MS) || 60000;
@@ -25,6 +26,9 @@ function registerConnectedUser(state, socket) {
     socketId: socket.id,
     userId: socket.user.id,
     email: socket.user.email,
+    isGuest: Boolean(socket.user.isGuest),
+    displayTag: socket.user.isGuest ? `Guest (${socket.user.id.slice(0, 14)})` : null,
+    supabaseAuthenticated: Boolean(socket.user.supabaseAuthenticated),
     mode: 'normal',
     status: 'idle',
     roomId: null,
@@ -157,6 +161,7 @@ function pairSocketsIntoRoom(io, state, socketAId, socketBId, mode = 'normal') {
     return null;
   }
 
+  if (mode === 'fling' && [socketA, socketB].some(s => s.user.isGuest || !s.user.supabaseAuthenticated || !s.user.age_verified)) return null;
   removeFromAllQueues(state, socketAId);
   removeFromAllQueues(state, socketBId);
 
@@ -235,7 +240,9 @@ function broadcastPresence(io, state) {
 }
 
 async function enqueueOrMatch(io, state, socket, requestedMode) {
-  const freshUser = (await storage.getUser(socket.user.id)) || socket.user;
+  if (requestedMode === 'fling' && (socket.user.isGuest || !socket.user.supabaseAuthenticated)) return socket.emit('matchmaking:error', { code: 'SIGN_IN_REQUIRED', message: 'Sign in & verify 18+ to unlock Fling.' });
+  const freshUser = socket.user.isGuest ? socket.user : { ...((await storage.getUser(socket.user.id)) || socket.user), supabaseAuthenticated: socket.user.supabaseAuthenticated };
+  if (!socket.connected) return;
   socket.user = freshUser;
 
   if (freshUser.is_banned) {
@@ -288,7 +295,7 @@ async function enqueueOrMatch(io, state, socket, requestedMode) {
     const candEntry = state.connectedUsers.get(candSid);
     if (!candSocket || !candEntry) return false;
     if (candEntry.userId === freshUser.id) return false;
-    if (mode === 'fling' && !candEntry.age_verified) return false;
+    if (mode === 'fling' && (candEntry.isGuest || !candEntry.supabaseAuthenticated || !candEntry.age_verified)) return false;
     return true;
   });
 
@@ -316,11 +323,40 @@ function purgeSocketState(io, state, socket, reason = 'Partner disconnected') {
   removeFromAllQueues(state, socket.id);
   leaveCurrentRoom(io, state, socket, reason);
   state.connectedUsers.delete(socket.id);
+  if (socket.user?.isGuest) {
+    for (const key of rateLimiter.buckets.keys()) if (key.endsWith(':' + socket.user.id)) rateLimiter.buckets.delete(key);
+  }
   broadcastPresence(io, state);
   state.notifyAdmins?.();
 }
 
 function registerMatchmakingHandlers(io, socket, state) {
+  // Upgrade the existing transport, keeping the Normal room and peer connections intact.
+  let upgrading = false;
+  socket.on('session:upgrade', async ({ token, ageVerified } = {}, ack) => {
+    const reply = typeof ack === 'function' ? ack : () => {};
+    if (!socket.user.isGuest || upgrading || ageVerified !== true) return reply({ ok: false, error: 'Guest session and explicit 18+ confirmation required.' });
+    upgrading = true;
+    try {
+      const user = await resolveUserFromToken(token);
+      if (!user?.supabaseAuthenticated || user.is_banned || !socket.connected) return reply({ ok: false, error: 'Valid Supabase sign-in required.' });
+      if ([...state.connectedUsers.values()].some(entry => entry.socketId !== socket.id && entry.userId === user.id)) return reply({ ok: false, error: 'Close your other active account session first.' });
+      const updated = await storage.upsertUser({ id: user.id, email: user.email, policy_accepted_at: user.policy_accepted_at || socket.user.policy_accepted_at, age_verified: true });
+      if (!socket.connected || !updated || updated.is_banned || !updated.age_verified || !updated.policy_accepted_at) return reply({ ok: false, error: 'Upgrade could not be completed.' });
+      const oldGuestId = socket.user.id;
+      socket.user = { ...updated, supabaseAuthenticated: true, isGuest: false };
+      const entry = state.connectedUsers.get(socket.id);
+      if (!entry) return reply({ ok: false, error: 'Session disconnected.' });
+      Object.assign(entry, { userId: updated.id, email: updated.email, isGuest: false, displayTag: null, supabaseAuthenticated: true, age_verified: true, policy_accepted_at: updated.policy_accepted_at, isAdmin: isAdminUser(socket.user) });
+      for (const key of rateLimiter.buckets.keys()) if (key.endsWith(':' + oldGuestId)) rateLimiter.buckets.delete(key);
+      if (entry.isAdmin) socket.join('admins');
+      state.notifyAdmins?.();
+      reply({ ok: true, user: sanitizeUser(socket.user) });
+    } catch {
+      reply({ ok: false, error: 'Sign-in upgrade failed. Your Normal Chat session is unchanged.' });
+    } finally { upgrading = false; }
+  });
+
   socket.on('matchmaking:join', async (payload = {}) => {
     try {
       const requestedMode =
@@ -333,6 +369,7 @@ function registerMatchmakingHandlers(io, socket, state) {
 
   socket.on('matchmaking:skip', async (payload = {}) => {
     try {
+      if (payload.mode === 'fling' && (socket.user.isGuest || !socket.user.supabaseAuthenticated)) return socket.emit('matchmaking:error', { code: 'SIGN_IN_REQUIRED', message: 'Sign in & verify 18+ to unlock Fling.' });
       const userEntry = state.connectedUsers.get(socket.id);
       if (userEntry) {
         userEntry.skipCount = (userEntry.skipCount || 0) + 1;

@@ -24,6 +24,7 @@ function sanitizeUser(user) {
     avatarColor: user.avatarColor || '#C084FC',
     role: isAdmin ? 'admin' : 'user',
     isAdmin,
+    supabaseAuthenticated: Boolean(user.supabaseAuthenticated),
     status: isBanned ? 'banned' : 'active',
     age_verified: ageVerified,
     ageVerified,
@@ -175,6 +176,7 @@ async function completeOnboarding(req, res) {
     resolvedAgeVerified = true;
   }
 
+  if (!req.user.supabaseAuthenticated) resolvedAgeVerified = false;
   const nowIso = req.user.policy_accepted_at || new Date().toISOString();
   const updated = await storage.upsertUser({
     id: req.user.id,
@@ -184,10 +186,11 @@ async function completeOnboarding(req, res) {
   });
 
   syncUserRuntimeFlags(req.app, updated);
-  return res.json({ user: sanitizeUser(updated) });
+  return res.json({ user: sanitizeUser({ ...updated, supabaseAuthenticated: req.user.supabaseAuthenticated }) });
 }
 
 async function verifyAge18(req, res) {
+  if (!req.user.supabaseAuthenticated) return res.status(403).json({ error: "Supabase sign-in required for Fling." });
   const updated = await storage.upsertUser({
     id: req.user.id,
     email: req.user.email,
@@ -195,7 +198,7 @@ async function verifyAge18(req, res) {
   });
 
   syncUserRuntimeFlags(req.app, updated);
-  return res.json({ user: sanitizeUser(updated) });
+  return res.json({ user: sanitizeUser({ ...updated, supabaseAuthenticated: req.user.supabaseAuthenticated }) });
 }
 
 async function updatePreferences(req, res) {
@@ -208,7 +211,7 @@ async function updatePreferences(req, res) {
     patch.avatarColor = avatarColor;
   }
   const updated = await storage.upsertUser(patch);
-  return res.json({ user: sanitizeUser(updated) });
+  return res.json({ user: sanitizeUser({ ...updated, supabaseAuthenticated: req.user.supabaseAuthenticated }) });
 }
 
 function syncUserRuntimeFlags(app, updatedUser) {
@@ -221,7 +224,7 @@ function syncUserRuntimeFlags(app, updatedUser) {
       entry.policy_accepted_at = updatedUser.policy_accepted_at;
       const sock = io?.sockets?.sockets?.get(sid);
       if (sock) {
-        sock.user = updatedUser;
+        sock.user = { ...updatedUser, supabaseAuthenticated: sock.user.supabaseAuthenticated };
       }
     }
   }

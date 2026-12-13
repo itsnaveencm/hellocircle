@@ -15,6 +15,7 @@ export default function ReportModal({
   onClose,
   apiUrl,
   token,
+  guestSocket,
   partner,
   roomId,
   roomType,
@@ -34,6 +35,14 @@ export default function ReportModal({
     setSubmitting(true);
     setError('');
     try {
+      if (guestSocket) {
+        const data = await guestSocket.timeout(10000).emitWithAck('guest:report', { roomId, category, details });
+        if (!data?.ok) throw new Error(data?.error || 'Failed to submit report');
+        onSubmitted?.(data.report, blockUser);
+        setDetails('');
+        onClose();
+        return;
+      }
       const res = await fetch(`${apiUrl}/api/reports`, {
         method: 'POST',
         headers: {

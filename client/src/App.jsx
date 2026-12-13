@@ -13,6 +13,7 @@ import {
   updateSupabaseProfile,
   validateClientEnv,
 } from './utils/supabaseClient';
+import GuestUpgradeModal from './components/GuestUpgradeModal';
 import AuthGate, { LegalPolicyPage } from './components/AuthGate';
 import OnboardingCards from './components/OnboardingCards';
 import TierSelector from './components/TierSelector';
@@ -31,6 +32,39 @@ const API_URL =
 // Ephemeral tab-only session keys (localStorage is strictly limited to the 4 UI preference keys).
 const SESSION_TOKEN_KEY = 'hc_session_token';
 const SESSION_USER_ID_KEY = 'hc_session_user_id';
+const GUEST_ID_KEY = 'hc_guest_id';
+const GUEST_POLICY_KEY = 'hc_guest_policy_accepted';
+
+function readGuestId() {
+  try {
+    const id = sessionStorage.getItem(GUEST_ID_KEY) || '';
+    return /^guest_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id) ? id : '';
+  } catch { return ''; }
+}
+function makeGuest(id) {
+  return { id, email: null, isGuest: true, isAdmin: false, age_verified: false, policy_accepted_at: readBoolPref(GUEST_POLICY_KEY) ? new Date().toISOString() : null };
+}
+function GuestRules({ onAgree, onCancel }) {
+  return (
+    <div className="h-[100dvh] overflow-y-auto bg-[#000000] flex items-center justify-center p-4">
+      <section className="w-full max-w-md amoled-panel p-5 space-y-4">
+        <h1 className="font-dot text-lg text-[#C084FC]">NORMAL CHAT RULES &amp; PRIVACY</h1>
+        <ul className="space-y-2 text-sm text-[#F4F4F5]">
+          <li>Be respectful. No harassment, threats, scams or explicit content.</li>
+          <li>Respect consent; camera and microphone are optional.</li>
+          <li>Report unsafe behavior. Authorized safety moderators may watch live calls.</li>
+          <li>Guest chats, games and session state are ephemeral and held in server RAM, not Supabase.</li>
+          <li>Fling 18+ requires Supabase sign-in and adult confirmation.</li>
+        </ul>
+        <p className="text-xs text-[#8E8A9E]">By agreeing, you accept the Community Rules, Terms and Privacy Policy.</p>
+        <a href="/terms" target="_blank" rel="noreferrer" className="text-xs text-[#C084FC]">Terms</a>{' · '}
+        <a href="/privacy" target="_blank" rel="noreferrer" className="text-xs text-[#C084FC]">Privacy</a>
+        <button type="button" className="w-full btn-accent py-3 text-sm" onClick={onAgree}>Agree &amp; Enter Lobby</button>
+        <button type="button" className="w-full amoled-btn py-2 text-xs" onClick={onCancel}>Back</button>
+      </section>
+    </div>
+  );
+}
 
 // Allowed localStorage UI preference keys:
 const LS_POLICY_KEY = 'hc_policy_accepted';
@@ -113,6 +147,15 @@ function resolveInitialToken() {
 
   const hashSession = parseSupabaseHashCallback();
   if (hashSession?.access_token) {
+    const upgradeChannel = new URLSearchParams(window.location.search).get('hc_guest_upgrade');
+    if (upgradeChannel && /^hc-upgrade-[0-9a-f-]+$/i.test(upgradeChannel)) {
+      const channel = new BroadcastChannel(upgradeChannel);
+      channel.postMessage({ token: hashSession.access_token });
+      channel.close();
+      clearSupabaseSession();
+      window.close();
+      return '';
+    }
     try {
       sessionStorage.setItem(SESSION_TOKEN_KEY, hashSession.access_token);
     } catch {
@@ -228,8 +271,13 @@ function AgeConfirmModal({ open, busy, error, onConfirm, onClose }) {
 
 export default function App() {
   const [token, setToken] = useState(() => resolveInitialToken());
-  const [user, setUser] = useState(null);
-  const [hydrating, setHydrating] = useState(() => Boolean(resolveInitialToken()));
+  const [guestId, setGuestId] = useState(() => token ? '' : readGuestId());
+  const [guestAccepted, setGuestAccepted] = useState(() => readBoolPref(GUEST_POLICY_KEY));
+  const [user, setUser] = useState(() => guestId ? makeGuest(guestId) : null);
+  const [hydrating, setHydrating] = useState(() => Boolean(token));
+  const inPlaceUpgradeRef = useRef(null);
+  const guestQueuedRef = useRef(false);
+  const [upgradeAction, setUpgradeAction] = useState(null);
   const [authError, setAuthError] = useState('');
 
   const [activeMode, setActiveMode] = useState('normal'); // 'normal' | 'fling'
@@ -248,7 +296,7 @@ export default function App() {
 
   const navigate = useNavigate();
   const location = useLocation();
-  const { socket, connected, connectionError, presence } = useSocket(token);
+  const { socket, connected, connectionError, presence } = useSocket(token, guestAccepted ? guestId : '', guestAccepted);
   const { isTelegram, initData, tgUser, openExternalBrowser } = useTelegramWebApp();
 
   const [telegramAuthLoading, setTelegramAuthLoading] = useState(false);
@@ -269,11 +317,11 @@ export default function App() {
 
   useEffect(() => {
     const accepted = Boolean(
-      user?.policy_accepted_at || user?.policyAcceptedAt || readBoolPref(LS_POLICY_KEY, false)
+      user?.isGuest ? guestAccepted : (user?.policy_accepted_at || user?.policyAcceptedAt || readBoolPref(LS_POLICY_KEY, false))
     );
     safetyAuthorizedRef.current = accepted;
     setSafetyAuthorized(accepted);
-  }, [user?.policy_accepted_at, user?.policyAcceptedAt]);
+  }, [user?.policy_accepted_at, user?.policyAcceptedAt, user?.isGuest, guestAccepted]);
 
   const stopRawMediaStream = useCallback(() => {
     mediaGenerationRef.current++;
@@ -341,7 +389,7 @@ export default function App() {
 
   // Acquire preview stream automatically if user preferred cam or mic on
   useEffect(() => {
-    if (!user || !(user.policy_accepted_at || user.policyAcceptedAt || readBoolPref(LS_POLICY_KEY, false))) {
+    if (!user || (user.isGuest ? !guestAccepted : !(user.policy_accepted_at || user.policyAcceptedAt || readBoolPref(LS_POLICY_KEY, false)))) {
       return;
     }
     if ((lobbyCamOn || lobbyMicOn) && !rawMediaStreamRef.current) {
@@ -354,7 +402,7 @@ export default function App() {
         }
       });
     }
-  }, [user, lobbyCamOn, lobbyMicOn, acquireRawMediaStream]);
+  }, [user, guestAccepted, lobbyCamOn, lobbyMicOn, acquireRawMediaStream]);
 
   const handleToggleLobbyCam = useCallback(async () => {
     if (lobbyCamOn) {
@@ -394,7 +442,7 @@ export default function App() {
 
   // Telegram Mini App automatic auth
   useEffect(() => {
-    if (!isTelegram || !initData) return undefined;
+    if (!isTelegram || !initData || guestId) return undefined;
 
     const expectedTgId = tgUser?.id ? `tg_${String(tgUser.id)}` : getExpectedTelegramUserId();
     const currentTokenUserId = decodeTokenUserId(token);
@@ -452,7 +500,7 @@ export default function App() {
       active = false;
       controller.abort();
     };
-  }, [isTelegram, initData, tgUser?.id, token, telegramAuthAttempt]);
+  }, [isTelegram, initData, tgUser?.id, token, telegramAuthAttempt, guestId]);
 
   // Server /health probe
   useEffect(() => {
@@ -504,6 +552,7 @@ export default function App() {
 
   // Hydrate authenticated user + Supabase profile on boot/token change
   useEffect(() => {
+    if (inPlaceUpgradeRef.current === token) { setHydrating(false); return; }
     if (!token) {
       setHydrating(false);
       return;
@@ -601,6 +650,8 @@ export default function App() {
     if (!connectionError) return;
     const msg = String(connectionError).toLowerCase();
     if (msg.includes('banned') || msg.includes('forbidden')) {
+      sessionStorage.removeItem(GUEST_ID_KEY);
+      setGuestId('');
       stopRawMediaStream();
       clearStoredSession();
       setToken('');
@@ -665,6 +716,8 @@ export default function App() {
     };
 
     const onBanned = ({ reason } = {}) => {
+      sessionStorage.removeItem(GUEST_ID_KEY);
+      setGuestId('');
       stopRawMediaStream();
       clearStoredSession();
       setToken('');
@@ -697,6 +750,41 @@ export default function App() {
     };
   }, [socket, location.pathname, navigate, stopRawMediaStream]);
 
+  useEffect(() => {
+    if (!guestId || !guestAccepted || !user?.isGuest || !connected || !socket) return;
+    if (!guestQueuedRef.current) {
+      guestQueuedRef.current = true;
+      setQueueMode('normal');
+      socket.emit('matchmaking:join', { mode: 'normal' });
+    }
+  }, [guestId, guestAccepted, user?.isGuest, connected, socket]);
+  useEffect(() => {
+    if (!connected && guestId) { guestQueuedRef.current = false; setRoomData(null); setQueueMode(null); }
+  }, [connected, guestId]);
+
+  function startGuest() {
+    if (new URLSearchParams(window.location.search).has('hc_guest_upgrade')) return;
+    const id = readGuestId() || `guest_${crypto.randomUUID()}`;
+    sessionStorage.setItem(GUEST_ID_KEY, id);
+    setGuestId(id);
+    setUser(makeGuest(id));
+    setActiveMode('normal');
+    navigate('/');
+  }
+
+  function acceptGuestRules() {
+    writeBoolPref(GUEST_POLICY_KEY, true);
+    setGuestAccepted(true);
+    setUser(prev => ({ ...prev, policy_accepted_at: new Date().toISOString() }));
+  }
+
+  function resetGuest() {
+    guestQueuedRef.current = false;
+    sessionStorage.removeItem(GUEST_ID_KEY);
+    setGuestId('');
+    setUpgradeAction(null);
+  }
+
   const handleAuthenticated = useCallback((newToken, authenticatedUser) => {
     try {
       sessionStorage.setItem(SESSION_TOKEN_KEY, newToken);
@@ -712,11 +800,42 @@ export default function App() {
     setUser(authenticatedUser);
   }, []);
 
+  const completeGuestUpgrade = async (newToken) => {
+    if (!socket?.connected || !socket || !user?.isGuest) throw new Error('Your guest session disconnected.');
+    const response = await socket.timeout(15000).emitWithAck('session:upgrade', { token: newToken, ageVerified: true });
+    if (!response?.ok) throw new Error(response?.error || 'Could not upgrade guest session.');
+    // Keep the guest connection key until logout; reconnect uses the new token.
+    inPlaceUpgradeRef.current = newToken;
+    sessionStorage.setItem(SESSION_TOKEN_KEY, newToken);
+    sessionStorage.setItem(SESSION_USER_ID_KEY, response.user.id);
+    sessionStorage.removeItem(GUEST_ID_KEY);
+    writeBoolPref(LS_POLICY_KEY, true);
+    writeBoolPref(LS_AGE_KEY, true);
+    setToken(newToken);
+    setUser(response.user);
+    const action = upgradeAction;
+    setUpgradeAction(null);
+    if (action?.roomId === roomData?.roomId && action?.kind === 'accept') {
+      socket.emit('room:travel:respond', { roomId: action.roomId, decision: 'accept' });
+      setNoticeBanner('Signed in & verified. If the travel invite has expired, ask your partner to send it again.');
+    } else if (action?.roomId === roomData?.roomId && action?.kind === 'request') {
+      socket.emit('room:travel:request', { roomId: action.roomId });
+    } else if (!roomData) {
+      if (queueMode) socket.emit('matchmaking:leave-queue');
+      setQueueMode(null);
+      setActiveMode('fling');
+    } else {
+      setNoticeBanner('Fling unlocked. Your current Normal Chat room is still connected.');
+    }
+  };
+
   function handleLogout() {
     socket?.emit('chat:leave-room');
     socket?.emit('matchmaking:leave-queue');
     stopRawMediaStream();
     clearStoredSession();
+    resetGuest();
+    inPlaceUpgradeRef.current = null;
     setToken('');
     setUser(null);
     setRoomData(null);
@@ -747,6 +866,7 @@ export default function App() {
       }
 
       writeBoolPref(LS_AGE_KEY, true);
+      if (!data.user?.age_verified) throw new Error('Age verification was not saved.');
       setUser((prev) => ({ ...(prev || {}), ...(data.user || {}), age_verified: true }));
       setAgeModalOpen(false);
       return { age_verified: true, user: data.user };
@@ -759,6 +879,8 @@ export default function App() {
   }, [token, user?.id]);
 
   function handleSelectModeTab(targetMode) {
+    if (targetMode === 'fling' && user?.isGuest) { setUpgradeAction({ kind: 'tab' }); return; }
+    if (targetMode === 'fling' && !user?.supabaseAuthenticated) { setNoticeBanner('Sign in with Supabase & verify 18+ to unlock Fling.'); return; }
     if (location.pathname === '/admin') {
       navigate('/');
     }
@@ -781,6 +903,8 @@ export default function App() {
   function handleStartMatch(modeOverride) {
     if (!socket) return;
     const mode = modeOverride || activeMode;
+    if (mode === 'fling' && user?.isGuest) { setUpgradeAction({ kind: 'tab' }); return; }
+    if (mode === 'fling' && !user?.supabaseAuthenticated) { setNoticeBanner('Sign in with Supabase & verify 18+ to unlock Fling.'); return; }
     if (mode === 'fling' && !user?.age_verified) {
       setAgeConfirmError('');
       setAgeModalOpen(true);
@@ -820,7 +944,7 @@ export default function App() {
     return <LegalPolicyPage policyKey="safety" />;
   }
 
-  if (!serverReady && showWakingScreen) {
+  if (!serverReady && showWakingScreen && token && !guestId) {
     const progressPct = Math.min(95, Math.max(12, Math.round((wakeElapsedSec / 30) * 100)));
     return (
       <div className="h-[100dvh] overflow-hidden bg-[#000000] flex items-center justify-center px-4">
@@ -854,11 +978,13 @@ export default function App() {
     );
   }
 
-  if (!token || !user || user.is_banned) {
+  if (guestId && !guestAccepted && !token) return <GuestRules onAgree={acceptGuestRules} onCancel={() => { resetGuest(); setUser(null); }} />;
+  if ((!token && !guestId) || !user || user.is_banned) {
     return (
       <AuthGate
         apiUrl={API_URL}
         onAuthenticated={handleAuthenticated}
+        onGuestEntry={startGuest}
         isTelegram={isTelegram}
         telegramAuthLoading={telegramAuthLoading}
         telegramAuthError={telegramAuthError}
@@ -874,7 +1000,7 @@ export default function App() {
   }
 
   const hasAcceptedPolicy = Boolean(
-    user.policy_accepted_at || user.policyAcceptedAt || readBoolPref(LS_POLICY_KEY, false)
+    user.isGuest ? guestAccepted : (user.policy_accepted_at || user.policyAcceptedAt || readBoolPref(LS_POLICY_KEY, false))
   );
   safetyAuthorizedRef.current = hasAcceptedPolicy;
 
@@ -889,7 +1015,7 @@ export default function App() {
     );
   }
 
-  const userIsAdmin = isAdminEmail(user.email);
+  const userIsAdmin = !user.isGuest && user.supabaseAuthenticated && user.isAdmin && isAdminEmail(user.email);
   const isAdminRoute = location.pathname === '/admin';
   const currentRoomMode = roomData?.mode || activeMode;
 
@@ -1049,6 +1175,7 @@ export default function App() {
                     setRoomData((prev) => (prev ? { ...prev, mode: nextMode } : prev));
                   }}
                   onVerifyAge18={handleVerifyAge18}
+                  onGuestUpgrade={(kind) => setUpgradeAction({ kind, roomId: roomData.roomId })}
                   isTelegram={isTelegram}
                   getRawMediaStream={getRawMediaStream}
                   ensureRawMediaStream={acquireRawMediaStream}
@@ -1078,6 +1205,7 @@ export default function App() {
         </Routes>
       </main>
 
+      {upgradeAction && <GuestUpgradeModal onClose={() => setUpgradeAction(null)} onUpgrade={completeGuestUpgrade} />}
       <AgeConfirmModal
         open={ageModalOpen}
         busy={ageConfirmBusy}

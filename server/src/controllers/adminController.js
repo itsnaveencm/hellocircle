@@ -46,6 +46,7 @@ function createAdminController({ io, matchmakingState }) {
   async function unbanUser(req, res) {
     const { id } = req.params;
     const { email } = req.body || {};
+    if (id.startsWith('guest_')) return res.status(400).json({ error: 'Guest sessions do not have persistent profiles.' });
     const updated = await storage.setBanStatus({
       userId: id !== 'by-email' ? id : null,
       email,

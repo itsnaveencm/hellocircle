@@ -56,7 +56,10 @@ function buildIceServers() {
 
 export const DEFAULT_ICE_SERVERS = buildIceServers();
 
-export function useSocket(token) {
+export function useSocket(token, guestId, guestPolicyAccepted) {
+  const sessionKey = guestId || token;
+  const authRef = useRef({ token, guestId, guestPolicyAccepted });
+  useEffect(() => { authRef.current = token ? { token } : { guestId, guestPolicyAccepted }; }, [token, guestId, guestPolicyAccepted]);
   const socketRef = useRef(null);
   const [socket, setSocket] = useState(null);
   const [connected, setConnected] = useState(false);
@@ -68,7 +71,7 @@ export function useSocket(token) {
   });
 
   useEffect(() => {
-    if (!token) {
+    if (!sessionKey) {
       if (socketRef.current) {
         socketRef.current.disconnect();
         socketRef.current = null;
@@ -79,7 +82,7 @@ export function useSocket(token) {
     }
 
     const instance = io(SOCKET_URL, {
-      auth: { token },
+      auth: (callback) => callback(authRef.current),
       transports: ['websocket', 'polling'],
       reconnectionAttempts: 5,
     });
@@ -123,7 +126,7 @@ export function useSocket(token) {
       setSocket(null);
       setConnected(false);
     };
-  }, [token]);
+  }, [sessionKey]);
 
   return {
     socket,

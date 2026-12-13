@@ -367,6 +367,7 @@ function registerChatHandlers(io, socket, state) {
     const room = findRoomBySocket(state, socket.id);
     if (!room || !roomId || room.roomId !== roomId) return;
     if (room.mode !== 'normal' || room.users.length !== 2) return;
+    if (socket.user.isGuest || !socket.user.supabaseAuthenticated) return socket.emit('room:travel:error', { roomId, code: 'SIGN_IN_REQUIRED', message: 'Sign in & verify 18+ to unlock Fling.' });
 
     if (room.travelRequestFrom) {
       io.to(roomId).emit('room:travel:requested', {
@@ -410,6 +411,7 @@ function registerChatHandlers(io, socket, state) {
     }
 
     if (room.travelRequestFrom === socket.id) return;
+    if (decision === 'accept' && (socket.user.isGuest || !socket.user.supabaseAuthenticated)) return socket.emit('room:travel:error', { roomId, code: 'SIGN_IN_REQUIRED', message: 'Sign in & verify 18+ to unlock Fling.' });
 
     if (room.travelTimer) {
       clearTimeout(room.travelTimer);
@@ -426,12 +428,14 @@ function registerChatHandlers(io, socket, state) {
     let allVerified = true;
     for (const sid of room.users) {
       const entry = state.connectedUsers.get(sid);
-      const fresh = entry ? (await storage.getUser(entry.userId)) : null;
-      const verified = Boolean(fresh?.age_verified ?? entry?.age_verified);
+      const participant = io.sockets.sockets.get(sid);
+      const fresh = entry && !entry.isGuest && participant?.user.supabaseAuthenticated ? (await storage.getUser(entry.userId)) : null;
+      const verified = Boolean(participant?.user.supabaseAuthenticated && !entry?.isGuest && fresh && !fresh.is_banned && fresh.age_verified);
       if (entry) entry.age_verified = verified;
       if (!verified) allVerified = false;
     }
 
+    if (state.activeRooms.get(roomId) !== room || !room.travelRequestFrom) return;
     room.travelRequestFrom = null;
 
     if (!allVerified) {

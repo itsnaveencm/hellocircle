@@ -1095,7 +1095,7 @@ export default function AdminDashboard({ apiUrl, token, socket, user, onNavigate
                                 {role}
                               </div>
                               <div className="text-xs text-[#FFFFFF] truncate">
-                                {data.email || data.socketId}
+                                {data.displayTag || data.email || data.socketId}
                               </div>
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
@@ -1161,7 +1161,7 @@ export default function AdminDashboard({ apiUrl, token, socket, user, onNavigate
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="h-2 w-2 rounded-[2px] bg-[#C084FC] shrink-0" />
                           <span className="text-xs font-semibold text-[#FFFFFF] truncate">
-                            {u.email || u.userId}
+                            {u.displayTag || u.email || u.userId}
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -1324,7 +1324,7 @@ export default function AdminDashboard({ apiUrl, token, socket, user, onNavigate
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5">
                                 <span className="font-medium text-[#FFFFFF] truncate max-w-[220px]">
-                                  {u.email || u.userId || u.socketId}
+                                  {u.displayTag || u.email || u.userId || u.socketId}
                                 </span>
                                 {isSelfAdmin && (
                                   <span

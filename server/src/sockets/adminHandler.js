@@ -21,6 +21,8 @@ function buildAdminStatePayload(io, state) {
       socketId: u.socketId,
       userId: u.userId,
       email: u.email,
+      isGuest: u.isGuest,
+      displayTag: u.displayTag,
       mode: u.mode,
       joinedAt: u.joinedAt,
       waitMs: Math.max(0, now - (u.joinedAt || now)),
@@ -132,10 +134,9 @@ async function banTargetUser(io, state, { targetSocketId, targetUserId, email, r
     return { ok: false, error: 'Target userId, socketId, or email is required.', status: 400 };
   }
 
-  const updated = await storage.setBanStatus({
-    userId: resolvedUserId,
-    email: resolvedEmail,
-    isBanned: true,
+  const guestTarget = typeof resolvedUserId === 'string' && resolvedUserId.startsWith('guest_');
+  const updated = guestTarget ? null : await storage.setBanStatus({
+    userId: resolvedUserId, email: resolvedEmail, isBanned: true,
   });
 
   for (const [sid, entry] of Array.from(state.connectedUsers.entries())) {
@@ -323,9 +324,9 @@ function registerAdminHandlers(io, socket, state) {
     leaveCurrentRoom(io, state, socket, 'admin_joined_user');
 
     let resolvedMode = 'normal';
-    if (targetEntry.status === 'queue' && targetEntry.mode === 'fling') {
+    if (!targetEntry.isGuest && targetEntry.status === 'queue' && targetEntry.mode === 'fling') {
       resolvedMode = 'fling';
-    } else if (mode === 'fling' && targetEntry.age_verified) {
+    } else if (!targetEntry.isGuest && mode === 'fling' && targetEntry.age_verified) {
       resolvedMode = 'fling';
     }
 

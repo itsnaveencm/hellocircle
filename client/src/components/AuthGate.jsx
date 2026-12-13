@@ -258,6 +258,7 @@ const GoogleSignInButton = memo(function GoogleSignInButton({
 export default function AuthGate({
   apiUrl,
   onAuthenticated,
+  onGuestEntry,
   isTelegram = false,
   telegramAuthLoading = false,
   telegramAuthError = '',
@@ -401,6 +402,9 @@ export default function AuthGate({
           </p>
         </div>
 
+        {onGuestEntry && (
+          <button type="button" onClick={onGuestEntry} className="w-full btn-accent mb-4 py-3 px-4 text-sm font-bold active:scale-[0.98] transition-snap">Start Chatting as Guest</button>
+        )}
         {isTelegram ? (
           <div className="space-y-3 mb-5">
             {telegramAuthLoading ? (

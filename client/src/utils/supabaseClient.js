@@ -120,13 +120,15 @@ export function parseSupabaseHashCallback() {
   }
 }
 
-export function signInWithSupabaseGoogle() {
+export function signInWithSupabaseGoogle({ upgradeChannel } = {}) {
   if (!isSupabaseConfigured()) {
     throw new Error('Supabase environment variables are not configured.');
   }
-  const redirectTo = window.location.origin;
+  const redirectTo = upgradeChannel ? `${window.location.origin}/?hc_guest_upgrade=${encodeURIComponent(upgradeChannel)}` : window.location.origin;
   const url = `${SUPABASE_URL}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(redirectTo)}`;
-  window.location.assign(url);
+  if (upgradeChannel) {
+    window.open(url, '_blank', 'noopener');
+  } else window.location.assign(url);
 }
 
 export async function signInWithSupabasePassword(email, password) {

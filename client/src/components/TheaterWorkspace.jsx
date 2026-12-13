@@ -60,6 +60,7 @@ export default function TheaterWorkspace({
   onNextMatch,
   onModeChange,
   onVerifyAge18,
+  onGuestUpgrade,
   isTelegram = false,
   getRawMediaStream,
   ensureRawMediaStream,
@@ -859,22 +860,26 @@ export default function TheaterWorkspace({
 
   const handleRequestTravel = useCallback(() => {
     if (isFling || partnerLeft || travelInvite) return;
+    if (user?.isGuest) { onGuestUpgrade?.('request'); return; }
+    if (!user?.supabaseAuthenticated) { setTravelNotice('Supabase sign-in required for Fling.'); return; }
     if (!user?.age_verified) {
       setPendingAgeVerifyAction('request');
       return;
     }
     socket?.emit('room:travel:request', { roomId: roomData.roomId });
-  }, [isFling, partnerLeft, travelInvite, user?.age_verified, socket, roomData.roomId]);
+  }, [isFling, partnerLeft, travelInvite, user?.age_verified, user?.isGuest, user?.supabaseAuthenticated, onGuestUpgrade, socket, roomData.roomId]);
 
   const handleRespondTravel = useCallback(
     (decision) => {
+      if (decision === 'accept' && user?.isGuest) { onGuestUpgrade?.('accept'); return; }
+      if (decision === 'accept' && !user?.supabaseAuthenticated) { setTravelNotice('Supabase sign-in required for Fling.'); return; }
       if (decision === 'accept' && !user?.age_verified) {
         setPendingAgeVerifyAction('accept');
         return;
       }
       socket?.emit('room:travel:respond', { roomId: roomData.roomId, decision });
     },
-    [user?.age_verified, socket, roomData.roomId]
+    [user?.age_verified, user?.isGuest, user?.supabaseAuthenticated, onGuestUpgrade, socket, roomData.roomId]
   );
 
   const handleConfirmInline18 = async () => {
@@ -1621,6 +1626,7 @@ export default function TheaterWorkspace({
         onClose={() => setReportOpen(false)}
         apiUrl={apiUrl}
         token={token}
+        guestSocket={user?.isGuest ? socket : null}
         partner={roomData.partner}
         roomId={roomData.roomId}
         roomType={roomMode}

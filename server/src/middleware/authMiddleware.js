@@ -188,13 +188,13 @@ async function resolveUserFromToken(token) {
   const localDecoded = verifySessionToken(token);
   if (localDecoded && localDecoded.userId) {
     const existing = await storage.getUser(localDecoded.userId);
-    if (existing) return existing;
+    if (existing) return { ...existing, supabaseAuthenticated: false };
     if (localDecoded.email) {
-      return storage.hydrateProfile({
+      return { ...(await storage.hydrateProfile({
         id: localDecoded.userId,
         email: localDecoded.email,
         authProvider: localDecoded.provider || 'local',
-      });
+      })), supabaseAuthenticated: false };
     }
     return null;
   }
@@ -203,13 +203,13 @@ async function resolveUserFromToken(token) {
   if (storage.isSupabaseAuthEnabled()) {
     const supaUser = await storage.verifySupabaseUser(token);
     if (supaUser && supaUser.id) {
-      return storage.hydrateProfile({
+      return { ...(await storage.hydrateProfile({
         id: supaUser.id,
         email: supaUser.email,
         name: supaUser.name,
         avatar: supaUser.avatar,
         authProvider: supaUser.authProvider || 'supabase',
-      });
+      })), supabaseAuthenticated: true };
     }
   }
 
@@ -217,12 +217,12 @@ async function resolveUserFromToken(token) {
   if (config.supabaseJwtSecret) {
     const supaDecoded = verifyHs256Jwt(token, config.supabaseJwtSecret);
     if (supaDecoded && supaDecoded.sub && supaDecoded.email) {
-      return storage.hydrateProfile({
+      return { ...(await storage.hydrateProfile({
         id: supaDecoded.sub,
         email: supaDecoded.email,
         name: supaDecoded.user_metadata?.full_name || supaDecoded.user_metadata?.name,
         authProvider: 'supabase',
-      });
+      })), supabaseAuthenticated: true };
     }
   }
 
@@ -254,7 +254,7 @@ async function requireAuth(req, res, next) {
  * Admin identification is strictly bound to email === 'cmnaveeen@gmail.com'.
  */
 function isAdminUser(user) {
-  if (!user) return false;
+  if (!user || user.isGuest || !user.supabaseAuthenticated) return false;
   return String(user.email || '').trim().toLowerCase() === config.adminEmail;
 }
 
@@ -274,7 +274,16 @@ async function verifySocketAuth(socket, next) {
         : null);
 
     if (!token) {
-      return next(new Error('Unauthorized: missing token'));
+      const { guestId, guestPolicyAccepted } = socket.handshake.auth || {};
+      if (typeof guestId !== 'string' || !/^guest_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(guestId) || guestPolicyAccepted !== true) {
+        return next(new Error('Unauthorized: valid guest ID and rules acceptance required'));
+      }
+      socket.user = {
+        id: guestId.toLowerCase(), email: null, isGuest: true, isAdmin: false,
+        ageVerified: false, age_verified: false, supabaseAuthenticated: false,
+        policy_accepted_at: new Date().toISOString(),
+      };
+      return next();
     }
 
     const user = await resolveUserFromToken(token);
