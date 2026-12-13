@@ -1,12 +1,5 @@
-const crypto = require('crypto');
-const config = require('../config/env');
 const storage = require('../config/storage');
-const {
-  signSessionToken,
-  verifyGoogleIdToken,
-  verifyTelegramInitData,
-  isAdminUser,
-} = require('../middleware/authMiddleware');
+const { isAdminUser } = require('../middleware/authMiddleware');
 
 function sanitizeUser(user) {
   if (!user) return null;
@@ -37,112 +30,12 @@ function sanitizeUser(user) {
   };
 }
 
-async function googleAuth(req, res) {
-  try {
-    const { idToken } = req.body || {};
-    if (!idToken) {
-      return res.status(400).json({ error: 'Missing Google idToken' });
-    }
-
-    const profile = await verifyGoogleIdToken(idToken);
-    const existing = await storage.findUserByEmail(profile.email);
-
-    const user = await storage.hydrateProfile({
-      id: existing?.id || `g_${profile.googleId}`,
-      googleId: profile.googleId,
-      email: profile.email,
-      name: profile.name,
-      avatar: profile.avatar,
-      authProvider: 'google',
-    });
-
-    if (user.is_banned) {
-      return res.status(403).json({ error: 'Account is banned.' });
-    }
-
-    const token = signSessionToken({
-      userId: user.id,
-      email: user.email,
-      provider: 'google',
-    });
-    return res.json({ token, user: sanitizeUser(user) });
-  } catch (err) {
-    return res.status(401).json({ error: err.message || 'Google sign-in failed' });
-  }
+async function legacySignIn(req, res) {
+  return res.status(403).json({ error: 'Please sign in with Google or email on the welcome page, or continue as a guest.' });
 }
-
-async function telegramAuth(req, res) {
-  try {
-    if (!config.telegramBotToken) {
-      return res.status(503).json({ error: 'Telegram login not configured yet' });
-    }
-
-    const { initData } = req.body || {};
-    const profile = verifyTelegramInitData(initData, config.telegramBotToken);
-    const userId = `tg_${profile.telegramId}`;
-
-    const user = await storage.hydrateProfile({
-      id: userId,
-      telegramId: profile.telegramId,
-      telegramUsername: profile.username || '',
-      authProvider: 'telegram',
-      email: `tg_${profile.telegramId}@telegram.hellocircle.local`,
-      name: profile.name,
-      avatar: profile.avatar || null,
-    });
-
-    if (user.is_banned) {
-      return res.status(403).json({ error: 'Account is banned.' });
-    }
-
-    const token = signSessionToken({
-      userId: user.id,
-      email: user.email,
-      provider: 'telegram',
-    });
-    return res.json({ token, user: sanitizeUser(user) });
-  } catch (err) {
-    const status = err.statusCode || 401;
-    return res.status(status).json({ error: err.message || 'Telegram authentication failed' });
-  }
-}
-
-async function demoAuth(req, res) {
-  if (!config.allowDemoAuth) {
-    return res.status(403).json({ error: 'Demo authentication is disabled on this server.' });
-  }
-
-  const { name = 'Guest Explorer', email } = req.body || {};
-  const cleanName = String(name).trim().slice(0, 40) || 'Guest Explorer';
-  const normalizedEmail = (
-    email || `${cleanName.toLowerCase().replace(/[^a-z0-9]/g, '.') || 'guest'}@demo.hellocircle.local`
-  )
-    .trim()
-    .toLowerCase();
-
-  const existing = await storage.findUserByEmail(normalizedEmail);
-  const userId =
-    existing?.id ||
-    `demo_${crypto.createHash('sha1').update(normalizedEmail).digest('hex').slice(0, 12)}`;
-
-  const user = await storage.hydrateProfile({
-    id: userId,
-    email: normalizedEmail,
-    name: cleanName,
-    authProvider: 'demo',
-  });
-
-  if (user.is_banned) {
-    return res.status(403).json({ error: 'Account is banned.' });
-  }
-
-  const token = signSessionToken({
-    userId: user.id,
-    email: user.email,
-    provider: 'demo',
-  });
-  return res.json({ token, user: sanitizeUser(user) });
-}
+const googleAuth = legacySignIn;
+const telegramAuth = legacySignIn;
+const demoAuth = legacySignIn;
 
 async function getMe(req, res) {
   return res.json({ user: sanitizeUser(req.user) });
@@ -158,7 +51,7 @@ async function completeOnboarding(req, res) {
     birthYear,
   } = req.body || {};
 
-  if (acceptedPolicy === false || acceptedGuidelines === false) {
+  if (acceptedPolicy !== true || acceptedGuidelines === false) {
     return res.status(400).json({
       error: 'You must accept the Community Rules & Terms of Service before entering.',
     });
@@ -190,7 +83,7 @@ async function completeOnboarding(req, res) {
 }
 
 async function verifyAge18(req, res) {
-  if (!req.user.supabaseAuthenticated) return res.status(403).json({ error: "Supabase sign-in required for Fling." });
+  if (!req.user.supabaseAuthenticated || req.body?.ageVerified !== true) return res.status(403).json({ error: "Sign in and confirm you are 18 or older to unlock Fling." });
   const updated = await storage.upsertUser({
     id: req.user.id,
     email: req.user.email,
@@ -232,11 +125,10 @@ function syncUserRuntimeFlags(app, updatedUser) {
 
 async function getAuthConfig(req, res) {
   return res.json({
-    supabaseEnabled: storage.isSupabaseAuthEnabled(),
-    googleEnabled: Boolean(config.googleClientId),
-    googleClientId: config.googleClientId || null,
-    telegramEnabled: Boolean(config.telegramBotToken),
-    demoAuthEnabled: config.allowDemoAuth,
+    supabaseEnabled: storage.isAccountStorageReady(),
+    googleEnabled: storage.isAccountStorageReady(),
+    telegramEnabled: false,
+    demoAuthEnabled: false,
   });
 }
 

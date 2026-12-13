@@ -339,7 +339,7 @@ function registerMatchmakingHandlers(io, socket, state) {
     upgrading = true;
     try {
       const user = await resolveUserFromToken(token);
-      if (!user?.supabaseAuthenticated || user.is_banned || !socket.connected) return reply({ ok: false, error: 'Valid Supabase sign-in required.' });
+      if (!user?.supabaseAuthenticated || user.is_banned || !socket.connected) return reply({ ok: false, error: 'Please sign in with a confirmed account.' });
       if ([...state.connectedUsers.values()].some(entry => entry.socketId !== socket.id && entry.userId === user.id)) return reply({ ok: false, error: 'Close your other active account session first.' });
       const updated = await storage.upsertUser({ id: user.id, email: user.email, policy_accepted_at: user.policy_accepted_at || socket.user.policy_accepted_at, age_verified: true });
       if (!socket.connected || !updated || updated.is_banned || !updated.age_verified || !updated.policy_accepted_at) return reply({ ok: false, error: 'Upgrade could not be completed.' });

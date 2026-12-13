@@ -135,9 +135,10 @@ async function banTargetUser(io, state, { targetSocketId, targetUserId, email, r
   }
 
   const guestTarget = typeof resolvedUserId === 'string' && resolvedUserId.startsWith('guest_');
-  const updated = guestTarget ? null : await storage.setBanStatus({
-    userId: resolvedUserId, email: resolvedEmail, isBanned: true,
-  });
+  let updated = null;
+  try {
+    if (!guestTarget) updated = await storage.setBanStatus({ userId: resolvedUserId, email: resolvedEmail, isBanned: true });
+  } catch { return { ok: false, error: 'Could not save the account restriction. Please try again.', status: 503 }; }
 
   for (const [sid, entry] of Array.from(state.connectedUsers.entries())) {
     const matchesId = resolvedUserId && entry.userId === resolvedUserId;

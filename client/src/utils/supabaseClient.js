@@ -19,7 +19,7 @@ const SOCKET_URL = String(
 const SB_SESSION_KEY = 'hc_supabase_session';
 
 export function isSupabaseConfigured() {
-  return Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+  return Boolean(/^https?:\/\/[^\s]+$/i.test(SUPABASE_URL) && SUPABASE_ANON_KEY);
 }
 
 export function validateClientEnv() {
@@ -80,15 +80,40 @@ export function clearSupabaseSession() {
   }
 }
 
-function buildSupabaseHeaders(accessToken) {
-  const headers = {
-    'Content-Type': 'application/json',
-    apikey: SUPABASE_ANON_KEY,
+let accountClientPromise;
+async function client() {
+  if (!isSupabaseConfigured()) throw new Error('Account sign-in is temporarily unavailable. You can continue as a guest.');
+  accountClientPromise ||= import('@supabase/supabase-js').then(({ createClient }) => createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, flowType: 'implicit' },
+  }));
+  return accountClientPromise;
+}
+
+function rememberSession(session) {
+  if (!session?.access_token) throw new Error('Sign-in could not be completed. Please try again.');
+  const normalized = {
+    access_token: session.access_token,
+    refresh_token: session.refresh_token,
+    expires_at: (session.expires_at || Math.floor(Date.now() / 1000) + (session.expires_in || 3600)) * 1000,
   };
-  if (accessToken) {
-    headers.Authorization = `Bearer ${accessToken}`;
-  }
-  return headers;
+  storeSupabaseSession(normalized);
+  return normalized;
+}
+
+export async function refreshAccountSession() {
+  const session = getStoredSupabaseSession();
+  if (!session?.refresh_token) return null;
+  const { data, error } = await (await client()).auth.refreshSession({ refresh_token: session.refresh_token });
+  if (error || !data.session) return null;
+  return rememberSession(data.session);
+}
+
+export async function accountSignInAvailable(apiUrl = API_URL) {
+  if (!isSupabaseConfigured()) return false;
+  try {
+    const res = await fetch(`${apiUrl}/api/auth/config`);
+    return res.ok && (await res.json()).supabaseEnabled === true;
+  } catch { return false; }
 }
 
 /**
@@ -120,133 +145,34 @@ export function parseSupabaseHashCallback() {
   }
 }
 
-export function signInWithSupabaseGoogle({ upgradeChannel } = {}) {
-  if (!isSupabaseConfigured()) {
-    throw new Error('Supabase environment variables are not configured.');
-  }
+export async function signInWithSupabaseGoogle({ upgradeChannel } = {}) {
   const redirectTo = upgradeChannel ? `${window.location.origin}/?hc_guest_upgrade=${encodeURIComponent(upgradeChannel)}` : window.location.origin;
-  const url = `${SUPABASE_URL}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(redirectTo)}`;
-  if (upgradeChannel) {
-    window.open(url, '_blank', 'noopener');
-  } else window.location.assign(url);
+  // Open synchronously to avoid popup blockers; isolate the window before navigation.
+  const popup = upgradeChannel ? window.open('about:blank', '_blank') : null;
+  if (upgradeChannel && !popup) throw new Error('Allow pop-ups, or sign in with email.');
+  if (popup) popup.opener = null;
+  try {
+    const { data, error } = await (await client()).auth.signInWithOAuth({
+      provider: 'google', options: { redirectTo, skipBrowserRedirect: true },
+    });
+    if (error || !data?.url) throw new Error('Google sign-in is temporarily unavailable.');
+    if (popup) popup.location.assign(data.url);
+    else window.location.assign(data.url);
+  } catch {
+    popup?.close();
+    throw new Error('Could not open Google sign-in. Please try again or use email.');
+  }
 }
 
 export async function signInWithSupabasePassword(email, password) {
-  if (!isSupabaseConfigured()) {
-    throw new Error('Supabase environment variables are not configured.');
-  }
-  const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
-    method: 'POST',
-    headers: buildSupabaseHeaders(),
-    body: JSON.stringify({ email, password }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error_description || data.msg || data.error || 'Sign-in failed');
-  }
-  const session = {
-    access_token: data.access_token,
-    refresh_token: data.refresh_token,
-    expires_at: Date.now() + Number(data.expires_in || 3600) * 1000,
-    user: data.user || null,
-  };
-  storeSupabaseSession(session);
-  return session;
+  const { data, error } = await (await client()).auth.signInWithPassword({ email, password });
+  if (error || !data.session) throw new Error('Could not sign in. Check your email and password, and confirm your email if needed.');
+  return rememberSession(data.session);
 }
 
 export async function signUpWithSupabasePassword(email, password) {
-  if (!isSupabaseConfigured()) {
-    throw new Error('Supabase environment variables are not configured.');
-  }
-  const res = await fetch(`${SUPABASE_URL}/auth/v1/signup`, {
-    method: 'POST',
-    headers: buildSupabaseHeaders(),
-    body: JSON.stringify({ email, password }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error_description || data.msg || data.error || 'Sign-up failed');
-  }
-  if (data.access_token) {
-    const session = {
-      access_token: data.access_token,
-      refresh_token: data.refresh_token,
-      expires_at: Date.now() + Number(data.expires_in || 3600) * 1000,
-      user: data.user || null,
-    };
-    storeSupabaseSession(session);
-    return { session, needsConfirmation: false };
-  }
+  const { data, error } = await (await client()).auth.signUp({ email, password, options: { emailRedirectTo: window.location.origin } });
+  if (error) throw new Error('Could not create an account. Check your email and choose a strong password, or try signing in.');
+  if (data.session) return { session: rememberSession(data.session), needsConfirmation: false };
   return { session: null, needsConfirmation: true };
-}
-
-export async function fetchSupabaseUser(accessToken) {
-  if (!isSupabaseConfigured() || !accessToken) return null;
-  const res = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
-    headers: buildSupabaseHeaders(accessToken),
-  });
-  if (!res.ok) return null;
-  return res.json();
-}
-
-export async function hydrateSupabaseProfile(authUser, accessToken) {
-  if (!isSupabaseConfigured() || !authUser?.id || !accessToken) return null;
-
-  const queryUrl = `${SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(authUser.id)}&select=*`;
-  const getRes = await fetch(queryUrl, {
-    headers: buildSupabaseHeaders(accessToken),
-  });
-
-  if (getRes.ok) {
-    const rows = await getRes.json();
-    if (Array.isArray(rows) && rows.length > 0) {
-      const profile = rows[0];
-      if (profile.is_banned === true) {
-        throw new Error('Account suspended for violating community terms.');
-      }
-      return profile;
-    }
-  }
-
-  // Auto-hydrate missing public.profiles row on first login
-  const insertRes = await fetch(`${SUPABASE_URL}/rest/v1/profiles`, {
-    method: 'POST',
-    headers: {
-      ...buildSupabaseHeaders(accessToken),
-      Prefer: 'return=representation',
-    },
-    body: JSON.stringify({
-      id: authUser.id,
-      email: String(authUser.email || '').trim().toLowerCase(),
-      age_verified: false,
-      policy_accepted_at: null,
-      is_banned: false,
-    }),
-  });
-
-  if (!insertRes.ok) return null;
-  const inserted = await insertRes.json();
-  const profile = Array.isArray(inserted) ? inserted[0] : inserted;
-  if (profile?.is_banned === true) {
-    throw new Error('Account suspended for violating community terms.');
-  }
-  return profile;
-}
-
-export async function updateSupabaseProfile(userId, patch, accessToken) {
-  if (!isSupabaseConfigured() || !userId || !accessToken) return null;
-  const res = await fetch(
-    `${SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}`,
-    {
-      method: 'PATCH',
-      headers: {
-        ...buildSupabaseHeaders(accessToken),
-        Prefer: 'return=representation',
-      },
-      body: JSON.stringify(patch),
-    }
-  );
-  if (!res.ok) return null;
-  const rows = await res.json();
-  return Array.isArray(rows) ? rows[0] : rows;
 }

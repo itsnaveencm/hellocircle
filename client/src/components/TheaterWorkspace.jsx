@@ -861,7 +861,7 @@ export default function TheaterWorkspace({
   const handleRequestTravel = useCallback(() => {
     if (isFling || partnerLeft || travelInvite) return;
     if (user?.isGuest) { onGuestUpgrade?.('request'); return; }
-    if (!user?.supabaseAuthenticated) { setTravelNotice('Supabase sign-in required for Fling.'); return; }
+    if (!user?.supabaseAuthenticated) { setTravelNotice('Sign in and confirm you are 18 or older to unlock Fling.'); return; }
     if (!user?.age_verified) {
       setPendingAgeVerifyAction('request');
       return;
@@ -872,7 +872,7 @@ export default function TheaterWorkspace({
   const handleRespondTravel = useCallback(
     (decision) => {
       if (decision === 'accept' && user?.isGuest) { onGuestUpgrade?.('accept'); return; }
-      if (decision === 'accept' && !user?.supabaseAuthenticated) { setTravelNotice('Supabase sign-in required for Fling.'); return; }
+      if (decision === 'accept' && !user?.supabaseAuthenticated) { setTravelNotice('Sign in and confirm you are 18 or older to unlock Fling.'); return; }
       if (decision === 'accept' && !user?.age_verified) {
         setPendingAgeVerifyAction('accept');
         return;

@@ -429,7 +429,7 @@ function registerChatHandlers(io, socket, state) {
     for (const sid of room.users) {
       const entry = state.connectedUsers.get(sid);
       const participant = io.sockets.sockets.get(sid);
-      const fresh = entry && !entry.isGuest && participant?.user.supabaseAuthenticated ? (await storage.getUser(entry.userId)) : null;
+      const fresh = entry && !entry.isGuest && participant?.user.supabaseAuthenticated ? (await storage.getUser(entry.userId).catch(() => null)) : null;
       const verified = Boolean(participant?.user.supabaseAuthenticated && !entry?.isGuest && fresh && !fresh.is_banned && fresh.age_verified);
       if (entry) entry.age_verified = verified;
       if (!verified) allVerified = false;

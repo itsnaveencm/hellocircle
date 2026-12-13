@@ -6,11 +6,10 @@ import { useSocket } from './hooks/useSocket';
 import { useTelegramWebApp } from './hooks/useTelegramWebApp';
 import {
   clearSupabaseSession,
-  fetchSupabaseUser,
-  hydrateSupabaseProfile,
   isSupabaseConfigured,
+  getStoredSupabaseSession,
+  refreshAccountSession,
   parseSupabaseHashCallback,
-  updateSupabaseProfile,
   validateClientEnv,
 } from './utils/supabaseClient';
 import GuestUpgradeModal from './components/GuestUpgradeModal';
@@ -53,8 +52,8 @@ function GuestRules({ onAgree, onCancel }) {
           <li>Be respectful. No harassment, threats, scams or explicit content.</li>
           <li>Respect consent; camera and microphone are optional.</li>
           <li>Report unsafe behavior. Authorized safety moderators may watch live calls.</li>
-          <li>Guest chats, games and session state are ephemeral and held in server RAM, not Supabase.</li>
-          <li>Fling 18+ requires Supabase sign-in and adult confirmation.</li>
+          <li>Guest chats, games and session details are kept only temporarily and disappear when the session ends. No account is created.</li>
+          <li>Fling 18+ requires account sign-in and adult confirmation.</li>
         </ul>
         <p className="text-xs text-[#8E8A9E]">By agreeing, you accept the Community Rules, Terms and Privacy Policy.</p>
         <a href="/terms" target="_blank" rel="noreferrer" className="text-xs text-[#C084FC]">Terms</a>{' · '}
@@ -67,8 +66,6 @@ function GuestRules({ onAgree, onCancel }) {
 }
 
 // Allowed localStorage UI preference keys:
-const LS_POLICY_KEY = 'hc_policy_accepted';
-const LS_AGE_KEY = 'hc_age_verified';
 const LS_CAM_KEY = 'hc_preferred_cam';
 const LS_MIC_KEY = 'hc_preferred_mic';
 
@@ -95,52 +92,14 @@ function writeBoolPref(key, val) {
   }
 }
 
-function decodeTokenUserId(jwtToken) {
-  if (!jwtToken || typeof jwtToken !== 'string') return null;
-  const parts = jwtToken.split('.');
-  if (parts.length !== 3) return null;
-  try {
-    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-    const padLen = (4 - (base64.length % 4)) % 4;
-    const jsonStr = atob(base64 + '='.repeat(padLen));
-    const payload = JSON.parse(jsonStr);
-    return payload?.userId ? String(payload.userId) : payload?.sub ? String(payload.sub) : null;
-  } catch {
-    return null;
-  }
-}
-
-function getExpectedTelegramUserId() {
-  if (typeof window === 'undefined') return null;
-  const tg = window.Telegram?.WebApp;
-  const initData = typeof tg?.initData === 'string' ? tg.initData.trim() : '';
-  if (!initData) return null;
-
-  const unsafeId = tg?.initDataUnsafe?.user?.id;
-  if (unsafeId !== undefined && unsafeId !== null && /^\d+$/.test(String(unsafeId))) {
-    return `tg_${String(unsafeId)}`;
-  }
-
-  try {
-    const rawUser = new URLSearchParams(initData).get('user');
-    if (rawUser) {
-      const parsed = JSON.parse(rawUser);
-      if (parsed?.id && /^\d+$/.test(String(parsed.id))) {
-        return `tg_${String(parsed.id)}`;
-      }
-    }
-  } catch {
-    // ignore malformed user JSON
-  }
-  return null;
-}
-
 function resolveInitialToken() {
   // Remove any legacy non-preference localStorage keys if left over from older builds.
   try {
     localStorage.removeItem('kindred_session_token');
     localStorage.removeItem('kindred_session_user_id');
     localStorage.removeItem('kindred_lobby_prefs');
+    localStorage.removeItem('hc_policy_accepted');
+    localStorage.removeItem('hc_age_verified');
   } catch {
     // ignore
   }
@@ -150,7 +109,7 @@ function resolveInitialToken() {
     const upgradeChannel = new URLSearchParams(window.location.search).get('hc_guest_upgrade');
     if (upgradeChannel && /^hc-upgrade-[0-9a-f-]+$/i.test(upgradeChannel)) {
       const channel = new BroadcastChannel(upgradeChannel);
-      channel.postMessage({ token: hashSession.access_token });
+      channel.postMessage({ session: hashSession });
       channel.close();
       clearSupabaseSession();
       window.close();
@@ -170,38 +129,7 @@ function resolveInitialToken() {
   } catch {
     storedToken = '';
   }
-  if (!storedToken) return '';
-
-  const tgInitData =
-    typeof window !== 'undefined' && typeof window.Telegram?.WebApp?.initData === 'string'
-      ? window.Telegram.WebApp.initData.trim()
-      : '';
-
-  if (tgInitData) {
-    const expectedTgId = getExpectedTelegramUserId();
-    const tokenUserId = decodeTokenUserId(storedToken);
-    let storedUserId = '';
-    try {
-      storedUserId = sessionStorage.getItem(SESSION_USER_ID_KEY) || '';
-    } catch {
-      storedUserId = '';
-    }
-
-    if (
-      !expectedTgId ||
-      !tokenUserId ||
-      tokenUserId !== expectedTgId ||
-      (storedUserId && storedUserId !== expectedTgId)
-    ) {
-      try {
-        sessionStorage.removeItem(SESSION_TOKEN_KEY);
-        sessionStorage.removeItem(SESSION_USER_ID_KEY);
-      } catch {
-        // ignore
-      }
-      return '';
-    }
-  }
+  if (!storedToken || !isSupabaseConfigured()) return '';
   return storedToken;
 }
 
@@ -297,11 +225,7 @@ export default function App() {
   const navigate = useNavigate();
   const location = useLocation();
   const { socket, connected, connectionError, presence } = useSocket(token, guestAccepted ? guestId : '', guestAccepted);
-  const { isTelegram, initData, tgUser, openExternalBrowser } = useTelegramWebApp();
-
-  const [telegramAuthLoading, setTelegramAuthLoading] = useState(false);
-  const [telegramAuthError, setTelegramAuthError] = useState('');
-  const [telegramAuthAttempt, setTelegramAuthAttempt] = useState(0);
+  const { isTelegram, openExternalBrowser } = useTelegramWebApp();
 
   // Media hardware management
   const rawMediaStreamRef = useRef(null);
@@ -317,7 +241,7 @@ export default function App() {
 
   useEffect(() => {
     const accepted = Boolean(
-      user?.isGuest ? guestAccepted : (user?.policy_accepted_at || user?.policyAcceptedAt || readBoolPref(LS_POLICY_KEY, false))
+      user?.isGuest ? guestAccepted : (user?.policy_accepted_at || user?.policyAcceptedAt)
     );
     safetyAuthorizedRef.current = accepted;
     setSafetyAuthorized(accepted);
@@ -389,7 +313,7 @@ export default function App() {
 
   // Acquire preview stream automatically if user preferred cam or mic on
   useEffect(() => {
-    if (!user || (user.isGuest ? !guestAccepted : !(user.policy_accepted_at || user.policyAcceptedAt || readBoolPref(LS_POLICY_KEY, false)))) {
+    if (!user || (user.isGuest ? !guestAccepted : !(user.policy_accepted_at || user.policyAcceptedAt))) {
       return;
     }
     if ((lobbyCamOn || lobbyMicOn) && !rawMediaStreamRef.current) {
@@ -439,68 +363,6 @@ export default function App() {
   const handlePublicMediaStateChange = useCallback(() => {
     // Public cam/mic state is synced inside TheaterWorkspace via webrtc:media-state.
   }, []);
-
-  // Telegram Mini App automatic auth
-  useEffect(() => {
-    if (!isTelegram || !initData || guestId) return undefined;
-
-    const expectedTgId = tgUser?.id ? `tg_${String(tgUser.id)}` : getExpectedTelegramUserId();
-    const currentTokenUserId = decodeTokenUserId(token);
-
-    if (token && (!expectedTgId || !currentTokenUserId || currentTokenUserId !== expectedTgId)) {
-      clearStoredSession();
-      setToken('');
-      setUser(null);
-      setRoomData(null);
-      setQueueMode(null);
-      return undefined;
-    }
-
-    if (token) return undefined;
-
-    let active = true;
-    const controller = new AbortController();
-
-    async function verifyTelegramSession() {
-      setTelegramAuthLoading(true);
-      setTelegramAuthError('');
-      try {
-        const res = await fetch(`${API_URL}/api/auth/telegram`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({ initData }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Telegram authentication failed');
-        if (data.user?.is_banned) {
-          throw new Error('Account restricted for violating community terms.');
-        }
-        if (active) {
-          if (expectedTgId && data.user?.id !== expectedTgId) {
-            throw new Error('Telegram session identity mismatch detected.');
-          }
-          sessionStorage.setItem(SESSION_TOKEN_KEY, data.token);
-          if (data.user?.id) sessionStorage.setItem(SESSION_USER_ID_KEY, data.user.id);
-          setToken(data.token);
-          setUser(data.user);
-        }
-      } catch (err) {
-        if (active && err.name !== 'AbortError') {
-          setTelegramAuthError(err.message || 'Unable to verify Telegram Mini App session.');
-        }
-      } finally {
-        if (active) setTelegramAuthLoading(false);
-      }
-    }
-
-    verifyTelegramSession();
-
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [isTelegram, initData, tgUser?.id, token, telegramAuthAttempt, guestId]);
 
   // Server /health probe
   useEffect(() => {
@@ -562,11 +424,14 @@ export default function App() {
 
     (async () => {
       try {
-        if (isSupabaseConfigured()) {
-          const sbUser = await fetchSupabaseUser(token).catch(() => null);
-          if (sbUser?.id) {
-            await hydrateSupabaseProfile(sbUser, token);
-          }
+        const saved = getStoredSupabaseSession();
+        if (saved?.access_token === token && saved.expires_at <= Date.now() + 30000) {
+          const refreshed = await refreshAccountSession();
+          if (!refreshed?.access_token) throw new Error('Session expired. Please sign in again.');
+          if (!active) return;
+          sessionStorage.setItem(SESSION_TOKEN_KEY, refreshed.access_token);
+          setToken(refreshed.access_token);
+          return;
         }
 
         const res = await fetch(`${API_URL}/api/auth/me`, {
@@ -581,25 +446,12 @@ export default function App() {
         }
         if (!active) return;
 
-        const expectedTgId = isTelegram ? getExpectedTelegramUserId() : null;
-        if (isTelegram && (!expectedTgId || data.user?.id !== expectedTgId)) {
-          clearStoredSession();
-          setToken('');
-          setUser(null);
-          return;
-        }
         if (data.user?.id) {
           try {
             sessionStorage.setItem(SESSION_USER_ID_KEY, data.user.id);
           } catch {
             // ignore
           }
-        }
-        if (data.user?.age_verified) {
-          writeBoolPref(LS_AGE_KEY, true);
-        }
-        if (data.user?.policy_accepted_at || data.user?.policyAcceptedAt) {
-          writeBoolPref(LS_POLICY_KEY, true);
         }
         setUser(data.user);
         setAuthError('');
@@ -619,31 +471,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [token, isTelegram]);
-
-  // If browser has hc_policy_accepted cached while user.policy_accepted_at is null, sync it silently
-  useEffect(() => {
-    if (!user || !token) return;
-    if (!user.policy_accepted_at && !user.policyAcceptedAt && readBoolPref(LS_POLICY_KEY, false)) {
-      const cachedAge = readBoolPref(LS_AGE_KEY, false);
-      fetch(`${API_URL}/api/auth/onboarding`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          acceptedPolicy: true,
-          ageVerified: Boolean(user.age_verified || cachedAge),
-        }),
-      })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (data?.user) setUser(data.user);
-        })
-        .catch(() => {});
-    }
-  }, [user, token]);
+  }, [token]);
 
   // Handle banned socket connect error
   useEffect(() => {
@@ -809,8 +637,6 @@ export default function App() {
     sessionStorage.setItem(SESSION_TOKEN_KEY, newToken);
     sessionStorage.setItem(SESSION_USER_ID_KEY, response.user.id);
     sessionStorage.removeItem(GUEST_ID_KEY);
-    writeBoolPref(LS_POLICY_KEY, true);
-    writeBoolPref(LS_AGE_KEY, true);
     setToken(newToken);
     setUser(response.user);
     const action = upgradeAction;
@@ -861,11 +687,6 @@ export default function App() {
         throw new Error(data.error || 'Could not confirm age');
       }
 
-      if (isSupabaseConfigured() && user?.id && token) {
-        await updateSupabaseProfile(user.id, { age_verified: true }, token).catch(() => {});
-      }
-
-      writeBoolPref(LS_AGE_KEY, true);
       if (!data.user?.age_verified) throw new Error('Age verification was not saved.');
       setUser((prev) => ({ ...(prev || {}), ...(data.user || {}), age_verified: true }));
       setAgeModalOpen(false);
@@ -876,11 +697,11 @@ export default function App() {
     } finally {
       setAgeConfirmBusy(false);
     }
-  }, [token, user?.id]);
+  }, [token]);
 
   function handleSelectModeTab(targetMode) {
     if (targetMode === 'fling' && user?.isGuest) { setUpgradeAction({ kind: 'tab' }); return; }
-    if (targetMode === 'fling' && !user?.supabaseAuthenticated) { setNoticeBanner('Sign in with Supabase & verify 18+ to unlock Fling.'); return; }
+    if (targetMode === 'fling' && !user?.supabaseAuthenticated) { setNoticeBanner('Sign in and confirm you are 18 or older to unlock Fling.'); return; }
     if (location.pathname === '/admin') {
       navigate('/');
     }
@@ -904,7 +725,7 @@ export default function App() {
     if (!socket) return;
     const mode = modeOverride || activeMode;
     if (mode === 'fling' && user?.isGuest) { setUpgradeAction({ kind: 'tab' }); return; }
-    if (mode === 'fling' && !user?.supabaseAuthenticated) { setNoticeBanner('Sign in with Supabase & verify 18+ to unlock Fling.'); return; }
+    if (mode === 'fling' && !user?.supabaseAuthenticated) { setNoticeBanner('Sign in and confirm you are 18 or older to unlock Fling.'); return; }
     if (mode === 'fling' && !user?.age_verified) {
       setAgeConfirmError('');
       setAgeModalOpen(true);
@@ -986,9 +807,6 @@ export default function App() {
         onAuthenticated={handleAuthenticated}
         onGuestEntry={startGuest}
         isTelegram={isTelegram}
-        telegramAuthLoading={telegramAuthLoading}
-        telegramAuthError={telegramAuthError}
-        onRetryTelegramAuth={() => setTelegramAuthAttempt((n) => n + 1)}
         onOpenExternalBrowser={openExternalBrowser}
         externalError={
           user?.is_banned
@@ -1000,7 +818,7 @@ export default function App() {
   }
 
   const hasAcceptedPolicy = Boolean(
-    user.isGuest ? guestAccepted : (user.policy_accepted_at || user.policyAcceptedAt || readBoolPref(LS_POLICY_KEY, false))
+    user.isGuest ? guestAccepted : (user.policy_accepted_at || user.policyAcceptedAt)
   );
   safetyAuthorizedRef.current = hasAcceptedPolicy;
 
@@ -1205,7 +1023,7 @@ export default function App() {
         </Routes>
       </main>
 
-      {upgradeAction && <GuestUpgradeModal onClose={() => setUpgradeAction(null)} onUpgrade={completeGuestUpgrade} />}
+      {upgradeAction && <GuestUpgradeModal apiUrl={API_URL} onClose={() => setUpgradeAction(null)} onUpgrade={completeGuestUpgrade} />}
       <AgeConfirmModal
         open={ageModalOpen}
         busy={ageConfirmBusy}

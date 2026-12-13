@@ -148,7 +148,7 @@ export default function TierSelector({
                 Session Storage
               </div>
               <div className="text-xs text-[#F4F4F5]">
-                Ephemeral RAM only — chat messages and room data clear on disconnect.
+                Temporary session only — chat messages and room data clear on disconnect.
               </div>
             </div>
 

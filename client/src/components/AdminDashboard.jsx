@@ -858,7 +858,7 @@ export default function AdminDashboard({ apiUrl, token, socket, user, onNavigate
                 </span>
               </div>
               <p className="text-xs text-[#D8B4FE]/70 mt-1">
-                Ephemeral RAM telemetry · 2-user silent WebRTC observer · Queue retention rescue
+                Temporary session telemetry · 2-user silent WebRTC observer · Queue retention rescue
               </p>
             </div>
           </div>

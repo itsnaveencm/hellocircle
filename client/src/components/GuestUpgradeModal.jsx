@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import { isSupabaseConfigured, signInWithSupabaseGoogle, signInWithSupabasePassword, signUpWithSupabasePassword } from '../utils/supabaseClient';
+import { accountSignInAvailable, storeSupabaseSession, signInWithSupabaseGoogle, signInWithSupabasePassword, signUpWithSupabasePassword } from '../utils/supabaseClient';
 
-export default function GuestUpgradeModal({ onClose, onUpgrade }) {
+export default function GuestUpgradeModal({ apiUrl, onClose, onUpgrade }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmed, setConfirmed] = useState(false);
@@ -12,7 +12,8 @@ export default function GuestUpgradeModal({ onClose, onUpgrade }) {
   const channelRef = useRef(null);
   const onUpgradeRef = useRef(onUpgrade);
   useEffect(() => { onUpgradeRef.current = onUpgrade; }, [onUpgrade]);
-  const ready = isSupabaseConfigured();
+  const [ready, setReady] = useState(false);
+  useEffect(() => { let active = true; accountSignInAvailable(apiUrl).then(value => { if (active) setReady(value); }); return () => { active = false; }; }, [apiUrl]);
 
   useEffect(() => () => channelRef.current?.close(), []);
 
@@ -41,20 +42,21 @@ export default function GuestUpgradeModal({ onClose, onUpgrade }) {
     finally { setBusy(false); }
   }
 
-  function handleGoogle() {
+  async function handleGoogle() {
     if (!confirmed || !ready) return;
     channelRef.current?.close();
     const name = `hc-upgrade-${crypto.randomUUID()}`;
     const channel = new BroadcastChannel(name);
     channelRef.current = channel;
     channel.onmessage = ({ data }) => {
-      if (typeof data?.token !== 'string') return;
+      if (typeof data?.session?.access_token !== 'string') return;
       channel.close();
       setBusy(true);
-      finish(data.token);
+      storeSupabaseSession(data.session);
+      finish(data.session.access_token);
     };
     try {
-      signInWithSupabaseGoogle({ upgradeChannel: name });
+      await signInWithSupabaseGoogle({ upgradeChannel: name });
       setNotice('Complete Google sign-in in the new tab, then return here. Your current room stays open.');
     } catch (error) { channel.close(); setNotice(error.message); }
   }
@@ -67,7 +69,7 @@ export default function GuestUpgradeModal({ onClose, onUpgrade }) {
           <button type="button" aria-label="Close" onClick={onClose} disabled={busy} className="text-[#8E8A9E]"><X className="w-4 h-4" /></button>
         </div>
         <p className="text-xs text-[#8E8A9E]">Your current Normal Chat room stays connected while you sign in. Fling is only for consenting adults.</p>
-        {!ready && <p className="text-xs text-[#F43F5E]">Supabase sign-in is not configured. You can continue in Normal Chat.</p>}
+        {!ready && <p className="text-xs text-[#F43F5E]">Account sign-in is currently unavailable. You can continue in Normal Chat.</p>}
         <label className="flex items-center gap-2 text-sm text-[#F4F4F5]"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} className="accent-[#C084FC]" />I confirm that I am 18 or older.</label>
         <button type="button" onClick={handleGoogle} disabled={!ready || !confirmed || busy} className="w-full btn-accent py-2.5 text-sm disabled:opacity-50">Continue with Google</button>
         <form onSubmit={handleEmail} className="space-y-3">

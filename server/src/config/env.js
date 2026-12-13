@@ -17,12 +17,7 @@ const config = {
   supabaseUrl: String(process.env.SUPABASE_URL || '').trim().replace(/\/+$/, ''),
   supabaseAnonKey: String(process.env.SUPABASE_ANON_KEY || '').trim(),
   supabaseServiceRoleKey: String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim(),
-  supabaseJwtSecret: String(process.env.SUPABASE_JWT_SECRET || '').trim(),
-  googleClientId: process.env.GOOGLE_CLIENT_ID || '',
-  telegramBotToken: process.env.TELEGRAM_BOT_TOKEN || '',
-  sessionSecret: process.env.SESSION_SECRET || 'dev-ephemeral-social-chat-secret-key',
   adminEmail: ADMIN_EMAIL,
-  allowDemoAuth: process.env.ALLOW_DEMO_AUTH !== 'false',
   geminiApiKey: process.env.GEMINI_API_KEY || '',
 };
 

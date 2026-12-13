@@ -1,6 +1,5 @@
 import { useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ShieldCheck } from 'lucide-react';
-import { isSupabaseConfigured, updateSupabaseProfile } from '../utils/supabaseClient';
 
 const CARDS = [
   {
@@ -29,11 +28,11 @@ const CARDS = [
     items: [
       {
         label: 'Minimal Account Record',
-        text: 'Only your login email/ID, 18+ status, and policy acceptance timestamp are kept to keep your account active.',
+        text: 'Only your account ID, email, age confirmation, rules acceptance, account status and creation date are kept.',
       },
       {
-        label: 'RAM-Only Sessions',
-        text: 'Every message, game round, and live session log lives strictly in temporary RAM and erases automatically the moment you leave.',
+        label: 'Temporary Sessions',
+        text: 'Every message, game round, and active session lives strictly in temporary memory and erases automatically the moment you leave.',
       },
     ],
   },
@@ -57,7 +56,7 @@ const TERMS_SECTIONS = [
   },
   {
     heading: '2. Ephemeral Privacy & Data We Collect',
-    body: 'Account email/ID + age flag + acceptance timestamp only; zero chat or session history saved after exit.',
+    body: 'Account ID, email, age confirmation, rules acceptance, account status and creation date only; zero chat or session history saved after exit.',
   },
   {
     heading: '3. Platform Safety & Enforcement',
@@ -114,7 +113,6 @@ export default function OnboardingCards({
     setSubmitting(true);
     setError('');
     try {
-      const nowIso = new Date().toISOString();
       const res = await fetch(`${apiUrl}/api/auth/onboarding`, {
         method: 'POST',
         headers: {
@@ -129,26 +127,6 @@ export default function OnboardingCards({
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Could not save onboarding acceptance');
-      }
-
-      if (isSupabaseConfigured() && user?.id && token) {
-        await updateSupabaseProfile(
-          user.id,
-          {
-            policy_accepted_at: data.user?.policy_accepted_at || nowIso,
-            age_verified: Boolean(confirm18Plus || data.user?.age_verified),
-          },
-          token
-        ).catch(() => {});
-      }
-
-      try {
-        localStorage.setItem('hc_policy_accepted', 'true');
-        if (confirm18Plus || data.user?.age_verified) {
-          localStorage.setItem('hc_age_verified', 'true');
-        }
-      } catch {
-        // ignore storage errors
       }
 
       onCompleted(data.user);
